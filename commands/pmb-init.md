@@ -19,7 +19,7 @@ Do the steps below with your own file tools. The server never writes into a proj
 1. Read `<folder>/.pmb` if it exists. If it names the other role, stop and tell the user: a role decides where the memory is built from, so they delete the file themselves if they mean to change it.
 2. If `.pmb` is missing, write it holding the role and one newline.
 3. For a brain only, create `memory/fact/`, `memory/decision/`, `memory/session/` and `memory/reference/`, each with an empty `.gitkeep`, and `memory/README.md` holding the text below. Never overwrite a file that already exists.
-4. Call the `plugmybrain` MCP server's `brains` tool. If the tool is not available, the server is not connected: tell the user to start Docker Desktop, run `/pmb-setup` from the plugmybrain checkout, and restart this agent.
+4. Call the `plugmybrain` MCP server's `brains` tool. **If the `plugmybrain` tools are missing, or the call fails to connect, report the files you created, then reply with only this line and stop:** PlugMyBrain is not running. Start it with `docker compose up -d` in the plugmybrain checkout, with Docker running, then try again.
 5. Report every file you created, and offer `/pmb-digest`.
 
 The `memory/README.md` to write:
