@@ -1,7 +1,7 @@
 # Retrieval. Chunks and their sources only: the agent asking already has a model.
 from __future__ import annotations
 
-from plugmybrain import config
+from core import config
 
 # cognee's `datasets` argument does not scope a search, so fetch more and filter here
 OVERFETCH = 6
@@ -82,7 +82,7 @@ def sources(results: list) -> list[str]:
 
 async def search(query: str, brain: str | list[str], top_k: int = 15) -> list[dict]:
     """Search one memory, or several, and return only chunks that really belong to them."""
-    from plugmybrain import manage
+    from core import manage
 
     chosen = names(brain)
     problem = await manage.embedding_mismatch()

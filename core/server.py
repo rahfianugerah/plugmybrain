@@ -7,7 +7,7 @@ import os
 import re
 import shutil
 
-from plugmybrain import config, jobs, manage, retrieve
+from core import config, jobs, manage, retrieve
 
 INSTRUCTIONS = "\n\n".join(
     [

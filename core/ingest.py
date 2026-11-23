@@ -8,7 +8,7 @@ import re
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from plugmybrain import config
+from core import config
 
 # Table and column names reach DDL by interpolation, so they must pass this allowlist
 _IDENTIFIER = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
@@ -153,7 +153,7 @@ async def ingest(target: Path, dataset: str) -> IngestReport:
     import cognee
     from cognee.modules.pipelines import run_pipeline
 
-    from plugmybrain import manage
+    from core import manage
 
     if not target.is_dir():
         raise SystemExit(f"not a directory: {target}")

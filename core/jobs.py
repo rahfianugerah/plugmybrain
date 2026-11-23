@@ -1,4 +1,4 @@
-# One background job at a time, a digest or a reset, run as `python -m plugmybrain.cli`.
+# One background job at a time, a digest or a reset, run as `python -m core.cli`.
 # A subprocess, so a digest's memory is returned when it ends and a crash never takes the server.
 from __future__ import annotations
 
@@ -58,7 +58,7 @@ async def start(action: str, target: Path, *flags: str) -> Job:
         process = await asyncio.create_subprocess_exec(
             sys.executable,
             "-m",
-            "plugmybrain.cli",
+            "core.cli",
             action,
             str(target),
             *flags,

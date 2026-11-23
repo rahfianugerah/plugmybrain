@@ -6,7 +6,7 @@ import shutil
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from plugmybrain import config
+from core import config
 
 
 @dataclass

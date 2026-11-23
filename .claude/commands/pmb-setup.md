@@ -10,5 +10,5 @@ Set up PlugMyBrain on this machine. Run every step from the root of the plugmybr
    - `PMB_WORKSPACE`, the absolute path of the folder holding every project to remember.
 2. **Ollama.** Ask whether they chose Ollama. If so, run `ollama list`, and `ollama pull <model>` for the model they set if it is not there. If `ollama` is not installed, tell them to install it from ollama.com first.
 3. **The stack.** Run `docker compose up -d --build`, then `docker compose ps` until `postgres` is healthy and `mcp` is up. If Docker is not running, ask the user to start Docker Desktop and try again. Never pass `-f compose.yaml`: compose then skips `compose.override.yaml` and recreates Postgres on a port the machine may already use.
-4. **The agents.** Run `python -m plugmybrain.bootstrap`. It registers the server with Claude Code and Codex and installs the `/pmb-*` commands. It needs any Python 3.10 or later and no packages. Show its output.
+4. **The agents.** Run `python -m core.bootstrap`. It registers the server with Claude Code and Codex and installs the `/pmb-*` commands. It needs any Python 3.10 or later and no packages. Show its output.
 5. **Next.** Tell the user to restart Claude Code and Codex, which load servers and commands at start, then run `/pmb-init brain` or `/pmb-init root` in each folder to remember, followed by `/pmb-digest`.
