@@ -32,17 +32,19 @@ It exists because an agent with no memory relearns the same context every sessio
 
 Five steps, once per machine. After step 3 nothing is typed into a terminal again: every operation is a slash command.
 
-**1. Prerequisites.** Docker Desktop, Obsidian, Claude Code or Codex, and any Python from 3.10 for the one-time wiring. For embeddings, either an API key (Voyage by default) or [Ollama](https://ollama.com) installed on this machine.
+**1. Prerequisites.** Docker Desktop, Obsidian, Claude Code, Codex or opencode, and any Python from 3.10 for the one-time wiring. For embeddings, either an API key (Voyage by default) or [Ollama](https://ollama.com) installed on this machine.
 
-**2. Configuration.** Copy the template and fill it in by hand.
+**2. Configuration.** Clone the checkout and let setup create `.env`. On its first run it writes `.env` from `.env.example` with a random `DB_PASSWORD`, which it never shows, and stops.
 
 ```bash
 git clone https://github.com/rahfianugerah/plugmybrain.git
 cd plugmybrain
-cp .env.example .env
+python -m core.bootstrap
 ```
 
-Three things to set: `PMB_WORKSPACE`, `DB_PASSWORD`, and one of the two embedding blocks, an API or Ollama. Names and their meaning are in [Configuration](#configuration).
+Then set two things in `.env` by hand: `PMB_WORKSPACE`, and one of the two embedding blocks, an API or Ollama. Names and their meaning are in [Configuration](#configuration).
+
+**Keep the generated `DB_PASSWORD`, and never delete `.env` once the stack has run.** Postgres takes the password once, when it first creates its volume, and keeps it. A new value, or a new `.env` with a new random one, fails every connection with `password authentication failed for user`.
 
 **`PMB_WORKSPACE` must contain every folder you want remembered.** The server mounts it read-only and can see nothing else. A folder outside it is refused with `is outside PMB_WORKSPACE`, so point it at the parent of all your projects, such as `C:/Users/you`.
 
@@ -52,18 +54,18 @@ Three things to set: `PMB_WORKSPACE`, `DB_PASSWORD`, and one of the two embeddin
 /pmb-setup
 ```
 
-The agent checks that `.env` exists without opening it, pulls the Ollama model if you chose one, builds and starts the stack, registers the server with Claude Code and Codex, and installs the `/pmb-*` commands. The same thing without Claude Code is two commands:
+The agent runs `python -m core.bootstrap` again, which now registers the server with Claude Code, Codex and opencode and installs the `/pmb-*` commands into all three. From `.env` it reads `MCP_PUBLISH_PORT` and nothing else. No PlugMyBrain tool goes on an auto-approve list, and Codex and opencode are set to ask before `digest` and `reset`. The agent then pulls the Ollama model if you chose one, and builds and starts the stack. The same thing without Claude Code is two commands:
 
 ```bash
 docker compose up -d --build
-python -m plugmybrain.bootstrap
+python -m core.bootstrap
 ```
 
 **Run compose from this checkout, and never name the file with `-f`.** Compose only reads `compose.override.yaml` when it finds the file itself, so `-f compose.yaml` drops the override and recreates Postgres on port 5432, which a development machine usually already owns.
 
-**`.env` has to exist first.** Without it `docker compose up` stops with `env file ... not found`, and without `PMB_WORKSPACE` with `set PMB_WORKSPACE in .env`. That is deliberate: a server started on defaults would quietly serve the wrong database or no folders at all.
+**Step 2 has to come first.** Without `.env`, `docker compose up` stops with `env file ... not found`, and with `PMB_WORKSPACE` empty with `set PMB_WORKSPACE in .env`. That is deliberate: a server started on defaults would quietly serve the wrong database or no folders at all.
 
-**4. Restart Claude Code and Codex.** Both load servers and commands only at start.
+**4. Restart Claude Code, Codex and opencode.** Each loads servers and commands only at start.
 
 **5. Give each folder a role, and digest it.** In the agent, from inside the folder:
 
@@ -76,11 +78,11 @@ Then open the vault in Obsidian (`PMB_DOCS`, the sibling `docs` checkout by defa
 
 ## Usage
 
-Type `/pmb` in the agent and the commands complete. Each one is a markdown prompt that tells the agent which MCP tool to call, so the same commands work in Claude Code and in Codex.
+Type `/pmb` in the agent and the commands complete. Each one is a markdown prompt that tells the agent which MCP tool to call, so the same commands work in Claude Code, Codex and opencode.
 
 | Command | Does |
 | :- | :- |
-| `/pmb-setup` | Once per machine, from this checkout: starts the stack, wires both agents, installs the commands |
+| `/pmb-setup` | Once per machine, from this checkout: starts the stack, wires the three agents, installs the commands |
 | `/pmb-init root\|brain [folder]` | Writes the folder's one-word `.pmb` role, and scaffolds `memory/` for a brain |
 | `/pmb-digest [folder]` | Chunks and embeds the folder's markdown into the memory named after it, and maps its code |
 | `/pmb-status [folder]` | Markdown on disk against what was digested, every memory in the database, the embedding model, and the running job |
@@ -102,7 +104,7 @@ The commands are thin. The work is six MCP tools, which any MCP client can call 
 | `status(folder)` | Nothing | What `/pmb-status` shows |
 | `code_map(brain, question)` | Nothing | Graphify's answer from the folder's code map |
 | `digest(folder, wait_seconds)` | The index and the vault | Starts a digest in the background and returns the report when it ends |
-| `reset(folder, confirm, everything)` | The index and the vault | Deletes a memory; `confirm` must repeat the brain name |
+| `reset(folder, confirm, everything)` | The index and the vault | Deletes a memory; `confirm` must repeat the brain name, or `root:<name>` for a root |
 
 **A long digest is waited on, not timed out.** `digest` returns within 45 seconds, under Codex's default tool timeout. If the job is still running it says so, and calling `digest` again with the same folder keeps waiting on the same job instead of starting another.
 
@@ -110,7 +112,7 @@ The commands are thin. The work is six MCP tools, which any MCP client can call 
 
 ```mermaid
 flowchart LR
-  A["Agent: Claude Code or Codex"] -->|"/pmb-* command"| T["MCP tools on 127.0.0.1:9000"]
+  A["Agent: Claude Code, Codex or opencode"] -->|"/pmb-* command"| T["MCP tools on 127.0.0.1:9000"]
   T -->|recall, status| R["Retrieval, scoped per brain"]
   T -->|digest, reset| J["One background job"]
   T -->|code_map| G["Graphify query"]
@@ -125,17 +127,17 @@ flowchart LR
 
 One Docker stack runs two containers: Postgres, and the MCP server. The server is the only process an agent talks to, and it does everything: it answers searches from Postgres, runs digests as a background subprocess, and queries the code map.
 
-**The folder is the unit, and its name is the memory.** `docs/` becomes the memory `docs`; a `.pmb` file holding `root` makes every child its own memory, rules first. One database holds every memory, and `brain` on each call chooses which one answers.
+**The folder is the unit, and its name is the memory unless its `.pmb` names one.** `docs/` becomes the memory `docs`. A `.pmb` holding `brain my-notes`, or the bare name `my-notes`, makes it the memory `my-notes`, so two folders called `docs` can be two memories. A brain name is lowercase letters, digits, `_` and `-`, at most 64 characters, starting with a letter or a digit, so a folder whose own name has a dot or a space needs a name in its `.pmb`. A folder whose name another folder already holds is refused, naming the folder that holds it. A `.pmb` holding `root` makes every child its own memory, digested in three groups: brains named by their own folder, then other children named by their folder, then children named by their `.pmb`, so the vault, whose `.pmb` holds only `brain`, goes first. One database holds every memory, and `brain` on each call chooses which one answers.
 
 ### What Cognee Does Here
 
-Cognee is the ingestion and retrieval engine. On a digest it reads each markdown file, classifies it, splits it into chunks of about 1,500 characters, embeds every chunk, and stores the text, the vectors and the document links in Postgres, which holds the relational, vector and graph stores at once. On `recall` it embeds the question and returns the nearest chunks.
+Cognee is the ingestion and retrieval engine. On a digest it reads each markdown file, classifies it, splits it into chunks of at most 350 tokens, embeds every chunk, and stores the text, the vectors and the document links in Postgres, which holds the relational, vector and graph stores at once. On `recall` it embeds the question and returns the nearest chunks.
 
 PlugMyBrain runs three of Cognee's five default pipeline steps. The step it removes, `extract_graph_and_summarize`, is the only one that calls a chat model, and it was the whole bill: structured JSON per chunk, roughly $9 for a 3.6MB corpus. Without it Cognee is a chunker, an embedder and a store, which is all retrieval needs.
 
 Two things Cognee does not do, so PlugMyBrain does them:
 
-- **Scoping a search to one brain.** Cognee keeps every memory in one vector collection and its `datasets` argument does not filter a search. `recall` over-fetches, then keeps only chunks whose document id belongs to the requested brain in Postgres. By id rather than by file name, so two brains that both hold a `README.md` never answer for each other.
+- **Scoping a search to one brain.** Cognee keeps every memory in one vector collection and its `datasets` argument does not filter a search. A digest tags every chunk with its brain, so `recall` asks for that brain's chunks in the query itself, before the result count is cut, then keeps only chunks whose document id belongs to the brain in Postgres. By id rather than by file name, so two brains that both hold a `README.md` never answer for each other, and a small brain answers the same however large the others grow.
 - **The vector index.** Cognee creates vector tables with no index. After every digest PlugMyBrain gives each table the index its row count deserves: exact search below 10,000 rows, where an approximate index is slower, and IVFFlat above it.
 
 ### What Graphify Does Here
@@ -190,7 +192,7 @@ Every variable the project reads. Names only; the values live in `.env`, which i
 | Variable | Required | Description |
 | :- | :- | :- |
 | `PMB_WORKSPACE` | Yes | Absolute path of the folder holding every project to remember. Mounted read-only |
-| `DB_PASSWORD` | Yes | Postgres password |
+| `DB_PASSWORD` | Yes | Postgres password: 16 characters or more, letters, digits, `_` and `-` only. Setup generates one, and Postgres keeps the first one its volume was created with |
 | `DB_NAME` `DB_USERNAME` | Yes | Postgres database and user. `plugmybrain` by default |
 | `DB_HOST` `DB_PORT` | No | Postgres as the host sees it, for the development CLI. Compose sets the server's own |
 | `EMBEDDING_PROVIDER` `EMBEDDING_MODEL` | Yes | The embedding model. See [Embeddings](#embeddings-come-from-an-api-or-from-ollama) |
@@ -203,10 +205,11 @@ Every variable the project reads. Names only; the values live in `.env`, which i
 | `DB_PUBLISH_PORT` | No | Host port for Postgres. `15432` on a laptop through `compose.override.yaml` |
 | `PMB_DB_HOST` `PMB_DB_PORT` | No | Postgres somewhere else, such as a VM through the tunnel |
 | `POOL_ARGS` `VECTOR_POOL_ARGS` | No | Connection pool sizing |
-| `CHUNK_SIZE` `CHUNK_OVERLAP` | No | Characters per chunk, and the overlap |
+| `CHUNK_SIZE` | No | Tokens per chunk, 1 to 350, default 350. Outside that the server refuses to start, and a change needs `/pmb-reset all` and a digest of each brain |
 | `PMB_INDEX` `PMB_INDEX_THRESHOLD` | No | `auto`, `exact`, `ivfflat` or `hnsw`, and the row count where `auto` switches |
 | `BACKUP_BUCKET` `BACKUP_KEEP_DAYS` | No | VM only. Nightly `pg_dump` target and retention |
 | `PMB_VM` `PMB_ZONE` `PMB_PROJECT` | No | Laptop only, for `scripts/tunnel.ps1` |
+| `COMPOSE_FILE` | No | Development only: the three compose files that mount `core/` into the server. See [Development](#development) |
 
 | Port | Service | Bound to |
 | :- | :- | :- |
@@ -256,7 +259,7 @@ docker compose up -d --no-deps mcp
 ## Project Structure
 
 ```text
-plugmybrain/
+core/
   server.py      # the MCP server: six tools, and the only thing an agent talks to
   jobs.py        # one background digest or reset at a time, as a subprocess
   ingest.py      # Cognee add, chunk and embed, then the vector index
@@ -264,12 +267,12 @@ plugmybrain/
   manage.py      # status, reset, and the embedding model guard
   config.py      # paths, folder roles, workspace mapping, the exclusion list, startup checks
   cli.py         # what a job runs inside the container: digest, list, reset
-  bootstrap.py   # once per machine: wires Claude Code and Codex, installs the commands
-commands/        # the /pmb-* slash commands, installed into both agents
+  bootstrap.py   # once per machine: creates .env, wires Claude Code, Codex and opencode, installs the commands
+commands/        # the /pmb-* slash commands, installed into Claude Code, Codex and opencode
 .claude/commands/pmb-setup.md   # /pmb-setup, available inside this checkout
 compose.yaml     # postgres and the mcp server
 scripts/         # provision-vm.sh, tunnel.ps1, backup.sh, init-pgvector.sql
-tests/
+test/
 docs/PRD.md      # what this is for, and what it deliberately is not
 ```
 
@@ -286,7 +289,25 @@ ruff format .
 pytest
 ```
 
-A change to the server is live after `docker compose up -d --build`. A change to a command in `commands/` is live after `python -m plugmybrain.bootstrap` and an agent restart.
+**A change to the server's Python is live after a restart, with no image rebuild.** Name all three compose files in `COMPOSE_FILE` in `.env`, with `;` between them on Windows and `:` elsewhere:
+
+```dotenv
+# Windows
+COMPOSE_FILE=compose.yaml;compose.override.yaml;compose.dev.yaml
+# macOS and Linux
+COMPOSE_FILE=compose.yaml:compose.override.yaml:compose.dev.yaml
+```
+
+**Name `compose.override.yaml` too.** A set `COMPOSE_FILE` stops Compose loading `compose.override.yaml` by itself, so leaving it out recreates Postgres on port 5432, which a development machine usually already owns.
+
+Then recreate the server once, which mounts the checkout's `core/` read-only over the image's copy, and restart it after each change:
+
+```bash
+docker compose up -d
+docker compose restart mcp
+```
+
+A change to a dependency or the `Dockerfile` still needs `docker compose up -d --build`. A change to a command in `commands/` is live after `python -m core.bootstrap` and an agent restart.
 
 The branches follow a promotion path, `dev` to `staging` to `main`. See [CONTRIBUTING.md](CONTRIBUTING.md).
 
@@ -295,8 +316,9 @@ The branches follow a promotion path, `dev` to `staging` to `main`. See [CONTRIB
 - **Only markdown is digested.** PDF, docx and csv are not read. Convert them first.
 - **There is no entity graph.** `recall` matches text within documents. A question answered only by traversing between documents is not answered; Graphify covers that for code, and for prose it is the price of having no chat model.
 - **The server sees only `PMB_WORKSPACE`.** A folder elsewhere is refused. Widening it means editing `.env` and recreating the server, and everything inside it becomes readable by the container.
+- **A root with a long folder name cannot be reset as a root.** `confirm` is capped at 64 characters and a root's is `root:<name>`, so a root whose folder name runs past 59 characters is refused. Reset each child brain instead.
 - **One job at a time.** A second digest or a reset while one runs is refused with `Busy`. Searches still work during a digest.
-- **The embedding model is locked to the database.** Changing it is a full reset and re-digest; the server refuses to mix two.
+- **The embedding model and the chunk size are locked to the database.** Changing either is a full reset and re-digest; the server refuses to mix two.
 - **A database digested before this guard existed is not protected.** The first digest records whichever model is configured at that moment, so switch models only after `/pmb-reset all`.
 - **The secret filter matches names, not contents.** `.env`, keys and credential files are never read, but a secret pasted into an ordinary `.md` is embedded like any other text, and with an API it leaves the machine.
 - **The first corpus gets no vector index, on purpose.** Below 10,000 chunks exact search is faster than IVFFlat. `/pmb-digest` reports which index each table got and why.

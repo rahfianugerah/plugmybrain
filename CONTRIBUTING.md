@@ -37,14 +37,37 @@ PlugMyBrain is maintained by one person and open to contributions from anyone wh
    pip install -e .
    ```
 
-3. Copy `.env.example` to `.env` and fill in the values. **Never commit `.env`.**
+3. Create `.env`. On its first run, setup writes it from `.env.example` with a random `DB_PASSWORD` it never shows, and stops. Then set `PMB_WORKSPACE` and the embedding in it by hand. **Never commit `.env`, and never delete it once the stack has run:** Postgres keeps the password its volume was created with.
+
+   ```bash
+   python -m core.bootstrap
+   ```
+
 4. Run the tests to confirm the setup:
 
    ```bash
    pytest
    ```
 
-5. To run the real stack, `docker compose up -d --build`, then `python -m plugmybrain.bootstrap` to point your agents at it.
+5. Start the real stack, then run setup again, which now points Claude Code, Codex and opencode at it:
+
+   ```bash
+   docker compose up -d --build
+   python -m core.bootstrap
+   ```
+
+6. To see a change to `core/` without rebuilding the image, name all three compose files in `COMPOSE_FILE` in `.env`, with `;` between them on Windows and `:` elsewhere:
+
+   ```dotenv
+   # Windows
+   COMPOSE_FILE=compose.yaml;compose.override.yaml;compose.dev.yaml
+   # macOS and Linux
+   COMPOSE_FILE=compose.yaml:compose.override.yaml:compose.dev.yaml
+   ```
+
+   **Name `compose.override.yaml` too.** A set `COMPOSE_FILE` stops Compose loading it by itself, and Postgres comes back on port 5432, which a development machine usually already owns.
+
+   Then `docker compose up -d` once, and `docker compose restart mcp` after each change.
 
 ## Branches
 
@@ -81,7 +104,7 @@ Every commit follows Conventional Commits, in English:
 - A public function carries type hints.
 - A comment is a short label, one line by default and three at most.
 - A bug fix ships with the test that would have caught it.
-- A change to a command in `commands/` is tested by running it in Claude Code or Codex after `python -m plugmybrain.bootstrap`.
+- A change to a command in `commands/` is tested by running it in Claude Code, Codex or opencode after `python -m core.bootstrap`.
 
 ## Reporting a Bug or Requesting a Feature
 
