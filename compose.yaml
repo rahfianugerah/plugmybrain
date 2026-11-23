@@ -1,9 +1,18 @@
 # The whole system: Postgres, and the MCP server that digests, searches and maps.
 # Nothing binds anything but loopback.
+
+# Docker's default json-file log grows without limit
+x-logging: &logging
+  driver: json-file
+  options:
+    max-size: 10m
+    max-file: "3"
+
 services:
   postgres:
     image: pgvector/pgvector:0.8.6-pg18
     restart: unless-stopped
+    logging: *logging
     environment:
       POSTGRES_DB: ${DB_NAME:-plugmybrain}
       POSTGRES_USER: ${DB_USERNAME:-plugmybrain}
@@ -38,7 +47,25 @@ services:
   mcp:
     build: .
     restart: unless-stopped
+    logging: *logging
     command: ["python", "-m", "core.server"]
+    # Healthy once the server answers; /health touches nothing downstream
+    healthcheck:
+      test:
+        - CMD
+        - python
+        - -c
+        - "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health', timeout=4)"
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      # Cognee loads before the server listens, which takes seconds
+      start_period: 60s
+    # The server runs as an unprivileged user and needs no capability, nor may it gain one
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
     env_file: .env
     environment:
       # Another host only when Postgres runs elsewhere, such as through the tunnel
@@ -49,6 +76,10 @@ services:
       SYSTEM_ROOT_DIRECTORY: /data/cognee-system
       REQUIRE_AUTHENTICATION: "false"
       ENABLE_BACKEND_ACCESS_CONTROL: "false"
+      # Over env_file: cognee logs a recall's query at INFO and keeps log files in the home
+      # folder. A digest job sets ERROR for itself in core/jobs.py
+      COGNEE_LOG_FILE: "false"
+      LOG_LEVEL: "WARNING"
       PMB_DOCS: /docs
       PMB_GRAPH_DIR: /app/graph
       # The host path, to map an agent's folder onto the mount below
