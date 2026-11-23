@@ -16,7 +16,7 @@ dependencies:
       # postgres-binary, not postgres: the plain extra builds psycopg2 from source and needs
       # pg_config plus a compiler. The binary extra is prebuilt wheels.
       - cognee[postgres-binary]==1.4.2
-      # The MCP server is plugmybrain/server.py, not cognee-mcp. 2.x because FastMCP was renamed
+      # The MCP server is core/server.py, not cognee-mcp. 2.x because FastMCP was renamed
       # to MCPServer and moved to mcp.server.mcpserver, which is what that file imports.
       - mcp>=2.0.0,<3.0.0
       - graphifyy==0.9.38

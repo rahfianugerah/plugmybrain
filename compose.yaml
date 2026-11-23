@@ -38,7 +38,7 @@ services:
   mcp:
     build: .
     restart: unless-stopped
-    command: ["python", "-m", "plugmybrain.server"]
+    command: ["python", "-m", "core.server"]
     env_file: .env
     environment:
       # Another host only when Postgres runs elsewhere, such as through the tunnel
