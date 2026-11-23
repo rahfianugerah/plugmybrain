@@ -1,12 +1,24 @@
-# Paths, folder roles, the exclusion list, and the guards that fail a bad setup at start.
+# Paths, brain names, folder roles, the exclusion list, and the start-up guards.
 from __future__ import annotations
 
 import fnmatch
 import os
 import re
 from pathlib import Path
+from urllib.parse import urlsplit
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
+
+# Every brain name, from a folder or from its .pmb. \Z, not $: `$` lets a trailing newline through.
+# No '.': cognee refuses a dataset name holding one
+BRAIN_NAME = re.compile(r"^[a-z0-9][a-z0-9_-]{0,63}\Z")
+_NAME_RULE = (
+    "A brain name is lowercase letters, digits, '_' and '-', at most 64, starting with a "
+    "letter or digit."
+)
+
+# Table, column and database names reach SQL by interpolation, so they must pass this allowlist
+IDENTIFIER = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*\Z")
 
 # Graphify's raw graph.json, kept out of the folder being mapped
 _graph_dir = os.getenv("PMB_GRAPH_DIR", "")
@@ -28,7 +40,7 @@ GENERATED = "graph"
 GENERATED_SUBDIRS = ("code",)
 HUMAN = "memory"
 
-# A folder's role, one word in a .pmb file inside it
+# A folder's role, and optionally its brain name, in a .pmb file inside it: `brain my-notes`
 MARKER = ".pmb"
 ROLES = ("root", "brain")
 
@@ -43,12 +55,24 @@ FLAT_THRESHOLD = int(os.getenv("PMB_INDEX_THRESHOLD", "10000"))
 LOCAL_PROVIDERS = frozenset({"ollama"})
 OLLAMA_ENDPOINT = "http://host.docker.internal:11434/api/embed"
 
+# The most a chunk may hold, in the embedding model's tokens, so a hit points at a paragraph
+MAX_CHUNK_TOKENS = 350
+
+MIN_DB_PASSWORD = 16
+# What setup's token_urlsafe generates; anything else, such as '@' or '/', breaks a database URL
+_DB_PASSWORD_CHARS = re.compile(r"[A-Za-z0-9_-]+")
+
+# An empty value, or one still holding an example's placeholder
+_PLACEHOLDER = re.compile(r"(your[_-].*|.*placeholder.*|change[_-]?me|<.*>|\[.*\])?", re.IGNORECASE)
+
 DOCUMENT_SUFFIXES = frozenset({".md"})
 
-# Never read, whatever folder the tool is pointed at
+# Never read, whatever folder the tool is pointed at. Lowercased, on both a link and its target
 EXCLUDED_DIRS = frozenset(
     {
         "keys",
+        "backups",
+        "exports",
         ".git",
         ".venv",
         "venv",
@@ -67,6 +91,10 @@ EXCLUDED_NAMES = (
     "*.pem",
     "*.key",
     "*.p12",
+    "*.tfvars",
+    "*.tfstate*",
+    "*.dump",
+    "*.bak",
     "credentials.json",
     "env-vars.yaml",
     "jwt-secret.txt",
@@ -76,27 +104,58 @@ _GIT_BASH_DRIVE = re.compile(r"^/([a-zA-Z])/")
 _WINDOWS_DRIVE = re.compile(r"^[a-zA-Z]:/")
 
 
+def host_folder(target: Path) -> Path:
+    """The folder as the host names it: the mount point erases the workspace's own name."""
+    folder = target.resolve()
+    if folder == WORKSPACE.resolve() and os.getenv("PMB_WORKSPACE"):
+        return Path(_normalise(os.environ["PMB_WORKSPACE"]))
+    return folder
+
+
 def namespace(target: Path) -> str:
-    """The memory name for a folder: its directory name, lowercased."""
-    target = target.resolve()
-    # The mount point erases the workspace's own name, so take it from the host path
-    if target == WORKSPACE.resolve() and os.getenv("PMB_WORKSPACE"):
-        target = Path(_normalise(os.environ["PMB_WORKSPACE"]))
-    name = target.name.lower()
-    if not name:
-        raise ValueError(f"cannot derive a name from {target}")
+    """The brain name for a folder: the name in its .pmb, else its directory name, lowercased."""
+    pmb_name = _marker(target)[1]
+    if pmb_name is not None:
+        # Never echoed: a cloned repository's .pmb is not text to hand an agent
+        if not BRAIN_NAME.match(pmb_name):
+            raise ValueError(f"the .pmb in {target} names an invalid brain. {_NAME_RULE}")
+        return pmb_name
+
+    folder = host_folder(target)
+    name = folder.name.lower()
+    if not BRAIN_NAME.match(name):
+        raise ValueError(
+            f"the folder name {folder.name!r} is not a brain name. {_NAME_RULE} Name the brain "
+            "in the folder's .pmb instead, such as `brain my-notes`."
+        )
     return name
+
+
+def _anchored(root: Path, name: str, parts: tuple[str, ...]) -> Path:
+    """`root/name/parts` resolved, refused unless it stays inside that brain's own folder."""
+    if not BRAIN_NAME.match(name):
+        raise ValueError(f"refusing a path from an invalid brain name. {_NAME_RULE}")
+    path = root.joinpath(name, *parts).resolve()
+    # Resolved first, so a `..` part or a linked brain folder cannot leave it
+    if not path.is_relative_to(root / name):
+        raise ValueError(f"refusing a path outside {root / name}")
+    return path
 
 
 def generated_path(kind: str, name: str, *parts: str) -> Path:
     """A path under the vault's generated area, refusing to escape it into `memory/`."""
     if kind not in GENERATED_SUBDIRS:
         raise ValueError(f"unknown generated kind {kind!r}. Use one of: {GENERATED_SUBDIRS}")
-    root = (DOCS / GENERATED / kind).resolve()
-    path = root.joinpath(name, *parts).resolve()
-    if not path.is_relative_to(root):
-        raise ValueError(f"refusing to write outside {root}: {path}")
-    return path
+    return _anchored((DOCS / GENERATED / kind).resolve(), name, parts)
+
+
+def graph_path(name: str, *parts: str) -> Path:
+    """A path under GRAPH_DIR for one brain, resolved and confirmed inside that brain's folder."""
+    return _anchored(GRAPH_DIR, name, parts)
+
+
+def _excluded_name(name: str) -> bool:
+    return any(fnmatch.fnmatchcase(name.lower(), pattern) for pattern in EXCLUDED_NAMES)
 
 
 def is_excluded(path: Path) -> bool:
@@ -105,51 +164,87 @@ def is_excluded(path: Path) -> bool:
     ponytail: name and directory matching only, so a secret pasted into an ordinary .md still
     gets through. Add a content scan here if that stops being an acceptable risk.
     """
-    if any(part in EXCLUDED_DIRS for part in path.parts):
+    if any(part.lower() in EXCLUDED_DIRS for part in path.parts):
         return True
-    return any(fnmatch.fnmatch(path.name, pattern) for pattern in EXCLUDED_NAMES)
+    return _excluded_name(path.name)
 
 
 def collect_documents(root: Path) -> tuple[list[Path], list[Path]]:
-    """The markdown to digest, and the files refused that a person would want to hear about."""
+    """The markdown to digest, and the files refused that a person would want to hear about.
+
+    Refused: an exclusion-list match on a link or on its target, and any link out of `root`.
+    """
     root = root.resolve()
     included: list[Path] = []
-    skipped: list[Path] = []
+    refused: list[Path] = []
     for directory, subdirs, files in os.walk(root):
+        # A real folder inside root: os.walk never enters a link, so only a link can lead out
+        here = Path(directory)
+        refused += [
+            here / d
+            for d in sorted(subdirs)
+            if (here / d).is_symlink() and not (here / d).resolve().is_relative_to(root)
+        ]
         # Pruned, never walked: node_modules and .git are most of a repository. keys/ is
         # walked so what it holds is reported
-        subdirs[:] = sorted(d for d in subdirs if d not in EXCLUDED_DIRS or d == "keys")
+        subdirs[:] = sorted(
+            d for d in subdirs if d.lower() not in EXCLUDED_DIRS or d.lower() == "keys"
+        )
         for name in sorted(files):
-            path = Path(directory) / name
+            path = here / name
+            target = path.resolve() if path.is_symlink() else path
             document = path.suffix.lower() in DOCUMENT_SUFFIXES
-            if not is_excluded(path):
-                if document:
+            if (
+                target.is_relative_to(root)
+                and not is_excluded(path.relative_to(root))
+                and not is_excluded(target.relative_to(root))
+            ):
+                if document and target.is_file():
                     included.append(path)
-            elif document or any(fnmatch.fnmatch(name, p) for p in EXCLUDED_NAMES):
-                skipped.append(path)
-    return included, skipped
+            elif document or _excluded_name(name):
+                refused.append(path)
+    return included, refused
+
+
+def _marker(target: Path) -> tuple[str | None, str | None]:
+    """(role, brain name) from a folder's .pmb, such as `brain` or `brain my-notes`."""
+    marker = target / MARKER
+    # A .pmb that links out of its folder is never read
+    if not marker.is_file() or not marker.resolve().is_relative_to(target.resolve()):
+        return None, None
+    with marker.open(encoding="utf-8", errors="replace") as file:
+        words = file.read(256).lower().split()
+    role = next((word for word in words if word in ROLES), None)
+    names = [word for word in words if word not in ROLES]
+    return role, " ".join(names) if names else None
 
 
 def role_of(target: Path) -> str | None:
     """`root`, `brain`, or None for a folder that was never initialised."""
-    marker = target / MARKER
-    if not marker.is_file():
-        return None
-    value = marker.read_text(encoding="utf-8").strip().lower()
-    return value if value in ROLES else None
+    return _marker(target)[0]
 
 
 def children(root: Path) -> list[Path]:
-    """The folders a root digests, brains first, because everything else is read against them."""
+    """A root's child folders to digest, in the order below; never a link out."""
+    root = root.resolve()
     found = [
         path
         for path in sorted(root.iterdir())
         if path.is_dir()
+        and root in path.resolve().parents
         and not path.name.startswith(".")
-        and path.name not in EXCLUDED_DIRS
+        and path.name.lower() not in EXCLUDED_DIRS
         and collect_documents(path)[0]
     ]
-    return sorted(found, key=lambda path: role_of(path) != "brain")
+
+    # Folder-named brains, then other folder-named children, then a .pmb naming a brain: a
+    # folder takes its own name before another folder's .pmb can claim it; a .pmb repeating its
+    # own folder's name counts as named by its folder
+    def order(path: Path) -> tuple[bool, bool]:
+        role, name = _marker(path)
+        return name is not None and name != path.name.lower(), role != "brain"
+
+    return sorted(found, key=order)
 
 
 def _normalise(path: str) -> str:
@@ -209,12 +304,58 @@ def db_connect_kwargs() -> dict[str, object]:
     }
 
 
+def chunk_size() -> int:
+    """Tokens per chunk, counted by the embedding model's tokenizer, refused outside 1 to 350."""
+    # Counted in tokens since 2026-11-22, so an old CHUNK_SIZE=1500, once characters, is refused
+    size = os.getenv("CHUNK_SIZE") or str(MAX_CHUNK_TOKENS)
+    if not (size.isdecimal() and 1 <= int(size) <= MAX_CHUNK_TOKENS):
+        raise SystemExit(
+            f"CHUNK_SIZE must be a whole number of tokens from 1 to {MAX_CHUNK_TOKENS}. It counts "
+            "tokens now, not characters: delete an old CHUNK_SIZE=1500 line from .env."
+        )
+    return int(size)
+
+
 def embedding_signature() -> str:
-    """Which model built the vectors. Two models in one database rank each other wrong."""
-    return ":".join(
+    """Which model and chunk size built the vectors; either one changed needs a reset."""
+    model = ":".join(
         os.environ.get(key, "")
         for key in ("EMBEDDING_PROVIDER", "EMBEDDING_MODEL", "EMBEDDING_DIMENSIONS")
     )
+    return f"{model}, {chunk_size()}-token chunks"
+
+
+def _refuse_unsafe(provider: str) -> None:
+    """Stop start-up on a weak database password, a placeholder API key, or a plain-http API.
+
+    Each message names the variable, never its value.
+    """
+    password = os.environ.get("DB_PASSWORD", "")
+    if _PLACEHOLDER.fullmatch(password.strip()) or len(password) < MIN_DB_PASSWORD:
+        raise SystemExit(
+            f"DB_PASSWORD in .env is a placeholder or shorter than {MIN_DB_PASSWORD} characters. "
+            "Set a long random one; Postgres only reads it when it first creates its volume."
+        )
+    if not _DB_PASSWORD_CHARS.fullmatch(password):
+        raise SystemExit(
+            "DB_PASSWORD in .env holds a character other than a letter, a digit, '_' or '-', "
+            "which breaks the database URL it is placed in. Set one of only those characters; "
+            "Postgres only reads it when it first creates its volume."
+        )
+    if provider in LOCAL_PROVIDERS:
+        return
+    if _PLACEHOLDER.fullmatch(os.environ.get("EMBEDDING_API_KEY", "").strip()):
+        raise SystemExit(
+            f"EMBEDDING_API_KEY is not set or still a placeholder, and {provider} is an API. Set "
+            "it, or use EMBEDDING_PROVIDER=ollama to embed on this machine."
+        )
+    endpoint = os.getenv("EMBEDDING_ENDPOINT", "")
+    parts = urlsplit(endpoint)
+    if endpoint and (parts.scheme != "https" or not parts.netloc):
+        raise SystemExit(
+            f"EMBEDDING_ENDPOINT is not an https URL, and {provider} is an API: the key and every "
+            "chunk would cross the network in the clear. Use its https address."
+        )
 
 
 def configure() -> None:
@@ -247,18 +388,17 @@ def configure() -> None:
     missing = [key for key in required if not os.getenv(key)]
     if missing:
         raise SystemExit(
-            f"missing in .env: {', '.join(missing)}. Copy .env.example and fill it in."
+            f"missing in .env: {', '.join(missing)}. Run python -m core.bootstrap, then set it "
+            "in .env."
         )
 
     provider = os.environ["EMBEDDING_PROVIDER"].lower()
-    if provider in LOCAL_PROVIDERS:
-        if not os.getenv("EMBEDDING_ENDPOINT"):
-            os.environ["EMBEDDING_ENDPOINT"] = OLLAMA_ENDPOINT
-    elif not os.getenv("EMBEDDING_API_KEY"):
-        raise SystemExit(
-            f"EMBEDDING_API_KEY is not set, and {provider} is an API. Set it, or use "
-            "EMBEDDING_PROVIDER=ollama to embed on this machine."
-        )
+    _refuse_unsafe(provider)
+    if provider in LOCAL_PROVIDERS and not os.getenv("EMBEDDING_ENDPOINT"):
+        os.environ["EMBEDDING_ENDPOINT"] = OLLAMA_ENDPOINT
+
+    # Refused at start-up, not at the first digest
+    chunk_size()
 
     dimensions = int(os.getenv("EMBEDDING_DIMENSIONS") or "1024")
     os.environ["EMBEDDING_DIMENSIONS"] = str(dimensions)

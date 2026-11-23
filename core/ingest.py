@@ -1,17 +1,14 @@
-# Ingestion: add, chunk, embed, then the vector index cognee does not create.
+# Ingestion: add, chunk, embed, drop what left the folder, then the index cognee does not create.
 from __future__ import annotations
 
 import hashlib
 import math
-import os
 import re
 from dataclasses import dataclass, field
 from pathlib import Path
+from uuid import NAMESPACE_OID, uuid5
 
 from core import config
-
-# Table and column names reach DDL by interpolation, so they must pass this allowlist
-_IDENTIFIER = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
 
 HNSW_M = 16
 HNSW_EF_CONSTRUCTION = 64
@@ -20,9 +17,6 @@ HNSW_EF_SEARCH = 64
 # pgvector's sizing guidance: lists = rows / 1000
 IVFFLAT_ROWS_PER_LIST = 1000
 
-# Characters per chunk, so a hit points at a paragraph rather than a page
-CHUNK_SIZE = int(os.getenv("CHUNK_SIZE", "1500"))
-
 _LISTS = re.compile(r"lists\s*=\s*'?(\d+)'?")
 
 
@@ -30,6 +24,8 @@ _LISTS = re.compile(r"lists\s*=\s*'?(\d+)'?")
 class IngestReport:
     dataset: str
     ingested: int = 0
+    # Documents of this brain whose file was edited or deleted since the last digest
+    removed: int = 0
     skipped: list[Path] = field(default_factory=list)
     indexes_created: list[str] = field(default_factory=list)
     indexes_skipped: list[str] = field(default_factory=list)
@@ -71,7 +67,7 @@ async def ensure_vector_index() -> IngestReport:
 
         for row in columns:
             table, column = row["table_name"], row["column_name"]
-            if not (_IDENTIFIER.match(table) and _IDENTIFIER.match(column)):
+            if not (config.IDENTIFIER.match(table) and config.IDENTIFIER.match(column)):
                 report.indexes_refused.append(f"{table}.{column}")
                 continue
 
@@ -112,7 +108,7 @@ async def ensure_vector_index() -> IngestReport:
 
         # cognee opens its own connections, so search depth is set on the database
         database = str(config.db_connect_kwargs()["database"])
-        if not _IDENTIFIER.match(database):
+        if not config.IDENTIFIER.match(database):
             report.indexes_refused.append(f"database {database}: search depth not set")
         elif "ivfflat" in built:
             lists = max(
@@ -121,9 +117,16 @@ async def ensure_vector_index() -> IngestReport:
             )
             probes = max(1, round(math.sqrt(lists)))
             await connection.execute(f'ALTER DATABASE "{database}" SET ivfflat.probes = {probes}')
+            # The brain filter runs after the index scan; iterating keeps a small brain whole
+            await connection.execute(
+                f'ALTER DATABASE "{database}" SET ivfflat.iterative_scan = relaxed_order'
+            )
         elif "hnsw" in built:
             await connection.execute(
                 f'ALTER DATABASE "{database}" SET hnsw.ef_search = {HNSW_EF_SEARCH}'
+            )
+            await connection.execute(
+                f'ALTER DATABASE "{database}" SET hnsw.iterative_scan = strict_order'
             )
     finally:
         await connection.close()
@@ -143,13 +146,38 @@ async def _pipeline():
 
     return [
         Task(classify_documents),
-        Task(extract_chunks_from_documents, max_chunk_size=CHUNK_SIZE, chunker=TextChunker),
+        Task(
+            extract_chunks_from_documents,
+            max_chunk_size=config.chunk_size(),
+            chunker=TextChunker,
+        ),
         Task(add_data_points, task_config={"batch_size": 2000}),
     ]
 
 
+def _items(documents: list[Path], target: Path, dataset: str) -> tuple[list, list[str]]:
+    """One cognee DataItem per distinct content, and a line for each file that repeats one."""
+    from cognee.tasks.ingestion.data_item import DataItem
+
+    # One row per brain and content, never cognee's shared one: an identical file in two brains
+    # then keeps its own path, NodeSet tag and delete. Identical bytes in one brain are one row
+    items: list[DataItem] = []
+    duplicates: list[str] = []
+    seen: dict[str, str] = {}
+    for path in documents:
+        relative = path.relative_to(target).as_posix()
+        digest = hashlib.sha256(path.read_bytes()).hexdigest()
+        if digest in seen:
+            duplicates.append(f"{relative} is identical to {seen[digest]}")
+            continue
+        seen[digest] = relative
+        data_id = uuid5(NAMESPACE_OID, f"{dataset}:{digest}")
+        items.append(DataItem(data=str(path), label=relative, data_id=data_id))
+    return items, duplicates
+
+
 async def ingest(target: Path, dataset: str) -> IngestReport:
-    """Ingest every markdown file under `target` into `dataset`, then index it. Idempotent."""
+    """Ingest every markdown file under `target` into `dataset`, drop what left it, then index."""
     import cognee
     from cognee.modules.pipelines import run_pipeline
 
@@ -157,6 +185,7 @@ async def ingest(target: Path, dataset: str) -> IngestReport:
 
     if not target.is_dir():
         raise SystemExit(f"not a directory: {target}")
+    target = target.resolve()
     documents, skipped = config.collect_documents(target)
     if not documents:
         raise SystemExit(f"no markdown found under {target}, so there is nothing to remember.")
@@ -164,24 +193,17 @@ async def ingest(target: Path, dataset: str) -> IngestReport:
     problem = await manage.embedding_mismatch(record=True)
     if problem:
         raise SystemExit(problem)
+    problem = await manage.claim(dataset, target)
+    if problem:
+        raise SystemExit(problem)
 
-    # Identical bytes make cognee attach one Data row twice and die in SQLAlchemy
-    duplicates: list[str] = []
-    seen: dict[str, Path] = {}
-    unique: list[Path] = []
-    for path in documents:
-        digest = hashlib.sha256(path.read_bytes()).hexdigest()
-        first = seen.get(digest)
-        if first is None:
-            seen[digest] = path
-            unique.append(path)
-        else:
-            duplicates.append(f"{path.name} is identical to {first.name}")
+    items, duplicates = _items(documents, target, dataset)
+    report = IngestReport(
+        dataset=dataset, ingested=len(items), skipped=skipped, duplicates=duplicates
+    )
 
-    report = IngestReport(dataset=dataset, ingested=len(unique), skipped=skipped)
-    report.duplicates = duplicates
-
-    await cognee.add([str(path) for path in unique], dataset_name=dataset)
+    # The NodeSet tag reaches every chunk, so a recall filters by brain inside the query
+    await cognee.add(items, dataset_name=dataset, node_set=[dataset])
 
     # run_pipeline, not cognify: cognify hardcodes the chat-model step. Drained to the end
     async for _ in run_pipeline(
@@ -191,6 +213,11 @@ async def ingest(target: Path, dataset: str) -> IngestReport:
         incremental_loading=True,
     ):
         pass
+
+    # Only once the current files are in: an edited file's old row and a deleted file's row
+    report.removed = await manage.remove(
+        dataset, keep=frozenset(str(item.data_id) for item in items)
+    )
 
     indexes = await ensure_vector_index()
     report.indexes_created = indexes.indexes_created
