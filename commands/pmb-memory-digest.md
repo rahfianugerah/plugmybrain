@@ -51,4 +51,4 @@ Write one PlugMyBrain memory note, then digest it so `recall` finds it: $ARGUMEN
    - One paragraph per line, a `-` list for parallel items, and one screen at most.
 
 5. **Never write** a secret, a key, a real configuration value, personal data about anyone else, a transcript, or a to-do. Never write into the database directly: it is an index, and a direct write is gone at the next digest.
-6. **Digest the folder**: call the `plugmybrain` MCP server's `digest` tool with the folder's absolute path. While it says it is still running, call it again with the same folder. Then report the note's path and the digest result.
+6. **Digest the folder**: call the `plugmybrain` MCP server's `digest` tool with the folder's absolute path. While it says it is still running, call it again with the same folder. Then report the note's path and the digest result. **If the `plugmybrain` tools are missing, or the call fails to connect, report the note's path, then reply with only this line and stop:** PlugMyBrain is not running. Start it with `docker compose up -d` in the plugmybrain checkout, with Docker running, then try again.
