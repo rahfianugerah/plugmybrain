@@ -14,4 +14,4 @@ RUN pip install --no-cache-dir --no-deps -e . \
  && mkdir -p /data /docs /workspace /app/graph \
  && chown app:app /data /docs /app/graph
 USER app
-CMD ["python", "-m", "plugmybrain.server"]
+CMD ["python", "-m", "core.server"]
