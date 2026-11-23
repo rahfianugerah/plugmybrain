@@ -9,7 +9,7 @@ import subprocess
 import sys
 from pathlib import Path
 
-from plugmybrain import config
+from core import config
 
 _GRAPH_README = (
     "\n\n".join(
@@ -92,7 +92,7 @@ async def digest(target: Path) -> None:
 
 
 async def digest_one(target: Path) -> None:
-    from plugmybrain import ingest
+    from core import ingest
 
     name = config.namespace(target)
     report = await ingest.ingest(target, dataset=name)
@@ -119,7 +119,7 @@ async def digest_one(target: Path) -> None:
 
 
 async def reset(target: Path, everything: bool) -> None:
-    from plugmybrain import manage
+    from core import manage
 
     config.configure()
     folders = (
@@ -159,7 +159,7 @@ def main(argv: list[str] | None = None) -> int:
     if args.command == "digest":
         asyncio.run(digest(target))
     elif args.command == "list":
-        from plugmybrain import manage
+        from core import manage
 
         config.configure()
         print(asyncio.run(manage.describe(target)))

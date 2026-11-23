@@ -1,7 +1,7 @@
 # Wires this machine's agents to the server: registers it with Claude Code and Codex, and
 # installs the /pmb-* commands. Standard library only, so any Python on the host runs it.
 #
-#   python -m plugmybrain.bootstrap
+#   python -m core.bootstrap
 from __future__ import annotations
 
 import os
@@ -10,7 +10,7 @@ import subprocess
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from plugmybrain import config
+from core import config
 
 SERVER = "plugmybrain"
 COMMANDS = config.REPO_ROOT / "commands"

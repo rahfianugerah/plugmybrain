@@ -4,7 +4,7 @@ from pathlib import Path
 
 import pytest
 
-from plugmybrain import bootstrap, cli, config, ingest, manage, retrieve
+from core import bootstrap, cli, config, ingest, manage, retrieve
 
 
 def test_namespace_is_the_lowercased_directory_name():
