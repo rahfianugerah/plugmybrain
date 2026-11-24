@@ -104,8 +104,8 @@ Planned in this phase:
 
 ## Data
 
-- **Read:** every markdown file under a digested folder, except paths on the exclusion list (environment files, keys, credential files, `keys/`, `.git`, `node_modules`, and, planned, Terraform variables and state, dumps, backups and exports), and, planned, except a file or folder whose real path leaves the digested folder. Source files are read by Graphify, locally, and the same exclusion list will apply to them.
-- **Written:** chunk text, vectors and document links in Postgres; the code map report in the vault's `graph/code/`; `graph.json` in the checkout. Planned: for each source file, the names, paths, lines and connections of its code, never its contents, in the same database as the notes. Nothing is written into a digested folder.
+- **Read:** every markdown file under a digested folder, except paths on the exclusion list (environment files, keys, credential files, `keys/`, `.git`, `node_modules`, Terraform variables and state, dumps, backups and exports), and except a file or folder whose real path leaves the digested folder. Source files are read by Graphify, locally, and the same exclusion list applies to them.
+- **Written:** chunk text, vectors and document links in Postgres; the code map report in the vault's `graph/code/`; `graph.json` in the checkout; and for each source file, the names, paths, lines and connections of its code, never its contents, in the same database as the notes. Nothing is written into a digested folder.
 - **Leaves the machine:** with an API provider, the text of each chunk that passed the exclusion list, the code map's allowed fields (path in the folder, names and kinds, lines, connections), and each `recall` query. Never file contents, docstrings, comments, string literals, absolute paths or configuration values. With the default configuration, the stack's own Ollama model, nothing leaves.
 - **Personal data:** whatever the user's markdown holds. The project collects none of its own, and the name-based exclusion list does not catch a secret pasted into an ordinary note.
 
