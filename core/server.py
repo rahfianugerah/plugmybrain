@@ -101,7 +101,9 @@ def _masked(tool):
         try:
             return mask(await tool(*args, **kwargs))
         except Exception as error:
-            raise RuntimeError(mask(str(error))) from None
+            # ToolError, or the SDK sends only its generic message. from None: no traceback or
+            # cause carries the unmasked original
+            raise ToolError(mask(str(error))) from None
 
     return wrapper
 
@@ -149,8 +151,8 @@ class AuditedServer(MCPServer):
         try:
             return await super().call_tool(name, arguments, context)
         except ToolError as error:
-            # mcp 2.0.0 Tool.run raises a bad argument from its ValidationError; an error inside
-            # the body comes from _masked's RuntimeError, which _audited has already logged
+            # mcp 2.2.0 Tool.run raises a bad argument from its ValidationError; an error inside
+            # the body comes from _masked's ToolError, which _audited has already logged
             if name in ("digest", "reset") and isinstance(error.__cause__, ValidationError):
                 _record(context, name, "", "refused")
             raise
@@ -368,7 +370,13 @@ def build() -> MCPServer:
             process.kill()
             await process.wait()
             return f"Graphify did not answer within {WAIT} seconds."
-        return out.decode("utf-8", errors="replace").strip() or "Graphify found nothing for that."
+        reply = out.decode("utf-8", errors="replace").strip() or "Graphify found nothing for that."
+        # Graphify's --budget is a target it may pass, so the reply budget of recall holds here
+        limit = retrieve.REPLY_TOKENS * retrieve.CHARS_PER_TOKEN
+        if len(reply) > limit:
+            cut = f"\n\nCut at {retrieve.REPLY_TOKENS:,} tokens. Ask a narrower question for more."
+            reply = reply[: limit - len(cut)] + cut
+        return reply
 
     return server
 
