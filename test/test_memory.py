@@ -288,7 +288,7 @@ def test_fix_1_2_and_1_3_a_root_gives_a_name_to_its_folder_named_brain_first(sta
 
 def documents(stack, brain: str) -> int:
     rows = stack.sql(
-        "SELECT count(*) AS n FROM dataset_data dd JOIN datasets ds ON ds.id = dd.dataset_id "
+        "SELECT count(*) AS n FROM data d JOIN datasets ds ON ds.id = d.dataset_id "
         "WHERE ds.name = $1",
         brain,
     )
@@ -415,7 +415,7 @@ def test_f_016_a_reset_brain_leaves_brains_and_status(stack):
     assert "nothing named 'qa-alpha'" in refused(stack.reset(folder))
 
     ok(stack.digest(folder))
-    count = "SELECT count(*) AS n FROM dataset_data dd JOIN datasets ds ON ds.id = dd.dataset_id "
+    count = "SELECT count(*) AS n FROM data d JOIN datasets ds ON ds.id = d.dataset_id "
     count += "WHERE ds.name = 'qa-alpha'"
     assert stack.sql(count)[0]["n"] == 3
     (folder / "alpha3.md").unlink()
@@ -437,3 +437,43 @@ def test_f_016_byte_identical_files_are_counted_once_by_status(stack):
     (folder / "fourth.md").write_text("# Fourth\n\nNot digested yet.", encoding="utf-8")
     listed = ok(stack.run("-m", "core.cli", "list", str(folder)))
     assert "1 not digested" in listed
+
+
+# F-017 regression found live: cognee 1.5.0 reads a path string as a file only inside its allowed
+# roots, by default its cwd and the temp folder. The stack's /workspace is neither, so a note was
+# stored as the text of its own absolute path. Here the workspace sits outside both, as it does
+# in the container
+
+
+def test_f_017_a_note_outside_cognees_default_roots_is_stored_as_its_text_not_its_path(stack):
+    folder = stack.folder("qa-roots", {"orbit.md": "# Orbit\n\nThe qamarkerbody relay sentence."})
+    elsewhere = stack.root / "elsewhere-tmp"
+    elsewhere.mkdir(exist_ok=True)
+    away = {"TMPDIR": str(elsewhere), "TEMP": str(elsewhere), "TMP": str(elsewhere)}
+    ok(stack.digest(folder, extra=away))
+    [answer] = stack.recall([("qamarkerbody relay sentence", "qa-roots", 5)], extra=away)
+    assert "The qamarkerbody relay sentence." in answer["reply"], answer
+    for prefix in (str(folder), folder.as_posix(), "/workspace"):
+        assert prefix not in answer["reply"], prefix
+
+
+# F-017 round 2: a note goes to cognee as its bytes, so a note whose text looks like a URL or a
+# path inside cognee's own roots is stored and embedded as that text, never fetched or read
+
+
+def test_f_017_a_note_that_reads_as_a_url_or_a_path_is_stored_as_its_text(stack, embedder):
+    folder = stack.folder(
+        "qa-looks",
+        {"url.md": "https://example.invalid/x", "path.md": str(stack.app / "core" / "server.py")},
+    )
+    embedder.clear()
+    ok(stack.digest(folder))
+    sent = "\n".join(embedder.bodies)
+    assert "https://example.invalid/x" in sent
+    # The path note's text is sent as text; the file it names is never read in its place
+    assert "INSTRUCTIONS" not in sent and "def build()" not in sent
+    [url, path] = stack.recall(
+        [("https://example.invalid/x", "qa-looks", 5), ("core server py", "qa-looks", 5)]
+    )
+    assert "https://example.invalid/x" in url["reply"], url
+    assert "def build()" not in path["reply"]
