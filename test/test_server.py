@@ -499,56 +499,55 @@ def test_fix_r3_f010_every_other_ending_writes_one_audit_line(
     assert audit() == [expected]
 
 
-# code_map runs Graphify from an argument list, never a shell
+# F-013: code_map answers from the code graph, with no Graphify process, masked before the cut
 
 
 @pytest.fixture
-def graphify(monkeypatch, tmp_path):
-    monkeypatch.setattr(config, "GRAPH_DIR", tmp_path / "graph")
-    graph = config.graph_path("docs", "graphify-out", "graph.json")
-    graph.parent.mkdir(parents=True)
-    graph.write_text("{}", encoding="utf-8")
-    monkeypatch.setattr(server.shutil, "which", lambda name: "/usr/local/bin/graphify")
-    calls = []
+def graph_answers(monkeypatch):
+    """codegraph.ask replaced by a recorder; any subprocess would fail the test."""
+    from core import codegraph
 
-    class Process:
-        async def communicate(self):
-            return b"answer", None
+    asked = []
+    answer = {"text": "answer"}
 
-    async def exec_(*args, **kwargs):
-        calls.append((args, kwargs))
-        return Process()
+    async def ask(brain, question):
+        asked.append((brain, question))
+        return answer["text"]
 
-    monkeypatch.setattr(server.asyncio, "create_subprocess_exec", exec_)
-    return graph, calls
+    async def no_process(*args, **kwargs):
+        raise AssertionError("code_map started a process")
+
+    monkeypatch.setattr(codegraph, "ask", ask)
+    monkeypatch.setattr(asyncio, "create_subprocess_exec", no_process)
+    return asked, answer
 
 
-def test_code_map_passes_the_question_as_one_argument(graphify):
-    graph, calls = graphify
+def test_fr_code_14_code_map_asks_the_code_graph_and_starts_no_process(graph_answers):
+    asked, _ = graph_answers
     question = "where is X; rm -rf / --graph /etc/passwd"
-    assert call("code_map", {"brain": "docs", "question": question}) == "answer"
-    [(args, kwargs)] = calls
-    assert list(args) == [
-        "/usr/local/bin/graphify",
-        "query",
-        question,
-        "--budget",
-        "2000",
-        "--graph",
-        str(graph),
-    ]
-    assert "shell" not in kwargs
+    assert call("code_map", {"brain": "Docs", "question": question}) == "answer"
+    assert call("code_map", {"brain": "docs"}) == "answer"
+    assert asked == [("docs", question), ("docs", "")]
 
 
-def test_code_map_without_a_question_asks_for_the_god_nodes(graphify):
-    graph, calls = graphify
-    call("code_map", {"brain": "docs"})
-    assert list(calls[0][0]) == ["/usr/local/bin/graphify", "god-nodes", "--graph", str(graph)]
+def test_fr_code_02_a_long_code_map_reply_is_cut_at_a_line_end_within_2000_tokens(graph_answers):
+    _, answer = graph_answers
+    answer["text"] = "\n".join(f"name_{i:05d}() (function)" for i in range(2000))
+    reply = call("code_map", {"brain": "docs", "question": "name"})
+    assert len(reply) <= 8000
+    assert reply.endswith("Cut at 2,000 tokens. Ask a narrower question for more.")
+    kept = reply.split("\n\nCut at")[0].splitlines()
+    assert kept[-1].endswith("() (function)") and kept[-1].startswith("name_")
 
 
-def test_fr_code_03_code_map_for_a_brain_with_no_map_says_so(monkeypatch, tmp_path):
-    monkeypatch.setattr(config, "GRAPH_DIR", tmp_path / "graph")
-    assert "No code map for docs" in call("code_map", {"brain": "docs"})
+def test_nfr_sec_14_a_secret_across_the_cut_is_masked_whole(secrets, graph_answers):
+    _, answer = graph_answers
+    # The password starts a few characters before where the cut would fall
+    answer["text"] = "x" * 7930 + PASSWORD + "\n" + "y" * 200
+    reply = call("code_map", {"brain": "docs", "question": "q"})
+    assert len(reply) <= 8000
+    for size in range(4, len(PASSWORD) + 1):
+        assert PASSWORD[:size] not in reply, size
 
 
 # F-016, the wave 1 hardening (the CTO's decision of 2026-11-23)

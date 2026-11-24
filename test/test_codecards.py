@@ -607,36 +607,330 @@ def test_a8_three_notes_and_two_cards_read_as_three_digested(stack):
     assert "not digested" not in listed and "gone from the folder" not in listed
 
 
-# F-017 regression found by measure.py: graphifyy 0.9.70 answers past --budget when every node
-# fits ("Complete answer over budget ... Edges are never dropped once every node fits"), so a
-# code_map reply ran to 4,758 tokens of the 2,000 FR-CODE-02 allows. A dense call graph triggers it
+# F-013: code_map from the code graph in Cognee's Postgres tables (FR-CODE-14, FR-CODE-02,
+# NFR-SEC-10, NFR-SEC-27). The server's own code_map tool runs in a process of its own, against
+# the stack's database, the way the container runs it
+
+_CODE_MAP = """
+import asyncio, json, sys, time
+from core import config
+config.configure()
+from core import server
+
+async def main():
+    tool, out = server.build(), []
+    for brain, question in json.loads(sys.stdin.read()):
+        started = time.perf_counter()
+        result = await tool.call_tool("code_map", {"brain": brain, "question": question})
+        text = "\\n".join(item.text for item in result.content)
+        out.append({"reply": text, "ms": (time.perf_counter() - started) * 1000})
+    return out
+
+print("@@RESULT@@" + json.dumps(asyncio.run(main())))
+"""
+
+# Rebuilds a brain's code graph from its graph.json on disk, as a digest does
+_LOAD = """
+import asyncio, json, sys
+from pathlib import Path
+from core import config
+config.configure()
+from core import codecards, codegraph
+
+async def main():
+    return [list(await codegraph.replace(b, codecards.nodes(Path(t), b)))
+            for b, t in json.loads(sys.stdin.read())]
+
+print("@@RESULT@@" + json.dumps(asyncio.run(main())))
+"""
+
+
+def code_map(stack, calls: list[tuple[str, str]]) -> list[dict]:
+    return stack._driver(_CODE_MAP, calls, with_graphify(stack))
+
+
+def graph_rows(stack, brain: str | None = None) -> tuple[list, list]:
+    """Every code node and edge in the store, or one brain's, as text rows."""
+    pattern = f"code:{brain}:%" if brain else "code:%"
+    nodes = stack.sql(
+        "SELECT id, name, type, properties::text AS props FROM graph_node WHERE id LIKE $1",
+        pattern,
+    )
+    edges = stack.sql(
+        "SELECT source_id, target_id, relationship_name FROM graph_edge "
+        "WHERE source_id LIKE $1 OR target_id LIKE $1",
+        pattern,
+    )
+    return [dict(row) for row in nodes], [dict(row) for row in edges]
+
+
+MAIN_A = "def helper_a():\n    return 1\n\n\ndef main():\n    return helper_a()\n"
+MAIN_B = "def helper_b():\n    return 2\n\n\ndef main():\n    return helper_b()\n"
 
 
 @pytest.mark.slow
 @needs_graphify
-def test_fr_code_02_a_code_map_reply_stays_within_2000_tokens(monkeypatch, tmp_path):
-    import asyncio
+def test_fr_code_14_and_nfr_sec_10_code_map_answers_from_each_brains_own_graph(stack):
+    alpha = stack.folder("qa-alpha", {"app.py": MAIN_A})
+    beta = stack.folder("qa-beta", {"tool.py": MAIN_B})
+    for folder in (alpha, beta):
+        report = ok(stack.digest(folder, extra=with_graphify(stack)))
+        assert re.search(r"graph:    \d+ code node\(s\) and \d+ connection\(s\)", report), report
 
-    from core import server
+    [one, hubs, other] = code_map(
+        stack, [("qa-alpha", "main"), ("qa-alpha", ""), ("qa-beta", "main")]
+    )
+    assert "main" in one["reply"] and "helper_a" in one["reply"], one
+    assert "helper_b" not in one["reply"] and "tool.py" not in one["reply"]
+    assert "helper_b" in other["reply"] and "helper_a" not in other["reply"]
+    assert "most connected code" in hubs["reply"]
+    # NFR-SEC-27: two main nodes, one per brain, and no edge joins the brains
+    mains = stack.sql("SELECT id FROM graph_node WHERE id LIKE 'code:%' AND name LIKE 'main%'")
+    assert sorted(row["id"].split(":")[1] for row in mains) == ["qa-alpha", "qa-beta"]
+    crossing = stack.sql(
+        "SELECT count(*) AS n FROM graph_edge WHERE source_id LIKE 'code:%' "
+        "AND split_part(source_id, ':', 2) <> split_part(target_id, ':', 2)"
+    )
+    assert crossing[0]["n"] == 0
+    # Every stored property is a NFR-SEC-06 field
+    nodes, _ = graph_rows(stack)
+    assert all(set(json.loads(row["props"])) <= {"file", "kind", "line"} for row in nodes)
 
-    monkeypatch.setattr(config, "GRAPH_DIR", (tmp_path / "graph").resolve())
-    monkeypatch.setattr(config, "DOCS", (tmp_path / "vault").resolve())
-    target = (tmp_path / "dense").resolve()
-    target.mkdir()
+
+@pytest.mark.slow
+@needs_graphify
+def test_nfr_sec_27_a_deleted_function_and_a_reset_brain_leave_no_node(stack):
+    folder = stack.folder(
+        "qa-gone",
+        {
+            "m.py": "def qagone_keep():\n    return qagone_drop()\n\n\ndef qagone_drop():\n"
+            "    return 1\n"
+        },
+    )
+    ok(stack.digest(folder, extra=with_graphify(stack)))
+    assert any("qagone_drop" in row["name"] for row in graph_rows(stack, "qa-gone")[0])
+
+    (folder / "m.py").write_text("def qagone_keep():\n    return 1\n", encoding="utf-8")
+    ok(stack.digest(folder, extra=with_graphify(stack)))
+    nodes, _ = graph_rows(stack, "qa-gone")
+    assert nodes and not any("qagone_drop" in row["name"] for row in nodes)
+    [after] = code_map(stack, [("qa-gone", "qagone_drop")])
+    assert "qagone_drop" not in after["reply"], after
+
+    ok(stack.reset(folder))
+    assert graph_rows(stack, "qa-gone") == ([], [])
+    [reset] = code_map(stack, [("qa-gone", "")])
+    assert reset["reply"].startswith("No code map for qa-gone"), reset
+
+
+@pytest.mark.slow
+@needs_graphify
+def test_nfr_sec_27_only_what_a_card_may_hold_reaches_the_store(stack):
+    folder = stack.folder(
+        "qa-filter",
+        {
+            "svc.py": "def qafilter_ok():\n    return qafilter_util()\n\n\n"
+            "def qafilter_util():\n    return 1\n",
+            "keys/k.py": "def qamarker_keyfn():\n    return 1\n",
+        },
+    )
+    ok(stack.digest(folder, extra=with_graphify(stack)))
+    graph_file = stack.root / "graph" / "qa-filter" / "graphify-out" / "graph.json"
+    graph = json.loads(graph_file.read_text(encoding="utf-8"))
+    svc = next(n for n in graph["nodes"] if n.get("label") == "qafilter_ok()")
+    source = svc["source_file"]
+    graph["nodes"] += [
+        # A rationale node, a node whose label is an absolute path, and a node from keys/
+        {
+            "id": "qa_rat",
+            "label": "qamarker rationale text",
+            "file_type": "rationale",
+            "source_file": source,
+            "source_location": "L1",
+        },
+        {
+            "id": "qa_abs",
+            "label": "/home/someone/qamarker_abs.py",
+            "file_type": "code",
+            "source_file": source,
+            "source_location": "L2",
+            "_callable": True,
+        },
+        {
+            "id": "qa_key",
+            "label": "qamarker_keyed()",
+            "file_type": "code",
+            "source_file": str(folder / "keys" / "k.py"),
+            "source_location": "L1",
+            "_callable": True,
+        },
+    ]
+    graph["links"] += [
+        {"source": svc["id"], "target": "qa_key", "relation": "calls"},
+        {"source": "qa_rat", "target": svc["id"], "relation": "rationale_for"},
+    ]
+    graph_file.write_text(json.dumps(graph), encoding="utf-8")
+    stack._driver(_LOAD, [("qa-filter", str(folder))], with_graphify(stack))
+
+    nodes, edges = graph_rows(stack, "qa-filter")
+    assert nodes and "qamarker" not in json.dumps(nodes) + json.dumps(edges)
+    assert not any(":" in row["name"] or row["name"].startswith("/") for row in nodes)
+    dumped = stack.sql("SELECT string_agg(t::text, ' ') AS all FROM graph_node t")[0]["all"]
+    dumped += stack.sql("SELECT string_agg(t::text, ' ') AS all FROM graph_edge t")[0]["all"]
+    assert "qamarker" not in dumped
+    replies = code_map(
+        stack, [("qa-filter", q) for q in ("qamarker", "keyed", "rationale", "abs", "")]
+    )
+    assert all("qamarker" not in r["reply"] for r in replies), replies
+
+
+@pytest.mark.slow
+@needs_graphify
+def test_nfr_sec_27_a_question_is_data_never_sql_or_a_pattern(stack):
+    folder = stack.folder("qa-inject", {"m.py": MAIN_A})
+    ok(stack.digest(folder, extra=with_graphify(stack)))
+    before = graph_rows(stack)
+    questions = [
+        "') OR 1=1 --",
+        "MATCH (n) DETACH DELETE n",
+        "'; DROP TABLE graph_node; --",
+        ".*",
+        "%",
+        "main_",
+    ]
+    replies = code_map(stack, [("qa-inject", q) for q in questions])
+    assert graph_rows(stack) == before
+    assert all(r["ms"] < 5000 for r in replies), [r["ms"] for r in replies]
+    # A pattern character matches only itself: no question above names a symbol here
+    for reply in replies[:5]:
+        assert "helper_a" not in reply["reply"], reply
+
+
+@pytest.mark.slow
+@needs_graphify
+def test_fr_code_02_a_dense_graph_answers_within_2000_tokens(stack):
     names = [f"step_{i:02d}" for i in range(30)]
     body = "".join(
         f"def {name}(x):\n    return "
-        + " + ".join(f"{o}(x)" for o in names if o != name)
+        + " + ".join(f"{other}(x)" for other in names if other != name)
         + "\n\n\n"
         for name in names
     )
-    (target / "dense.py").write_text(body, encoding="utf-8")
-    assert cli.map_code(target).endswith("GRAPH_REPORT.md")
+    folder = stack.folder("qa-dense", {"dense.py": body})
+    ok(stack.digest(folder, extra=with_graphify(stack)))
+    replies = code_map(stack, [("qa-dense", "step"), ("qa-dense", "step_00"), ("qa-dense", "")])
+    for reply in replies:
+        assert "step_" in reply["reply"]
+        assert len(reply["reply"]) / 4 <= 2000, len(reply["reply"])
 
-    result = asyncio.run(
-        server.build().call_tool("code_map", {"brain": "dense", "question": "what calls step_00"})
+
+# F-013 fix round 1: code_map has a time limit (code review M1), and a reset clears a code graph
+# its documents no longer hold (the security-engineer's low)
+
+
+def test_m1_ask_sets_the_time_limit_and_says_so_when_it_passes(monkeypatch):
+    import asyncio
+
+    import asyncpg
+
+    from core import codegraph
+
+    seen = {}
+
+    class Slow:
+        async def fetch(self, *args):
+            raise TimeoutError
+
+        async def fetchval(self, *args):
+            raise TimeoutError
+
+        async def close(self):
+            seen["closed"] = True
+
+    async def connect(**kwargs):
+        seen.update(kwargs)
+        return Slow()
+
+    monkeypatch.setenv("DB_HOST", "h")
+    monkeypatch.setenv("DB_USERNAME", "u")
+    monkeypatch.setenv("DB_PASSWORD", "p" * 20)
+    monkeypatch.setenv("DB_NAME", "d")
+    monkeypatch.setattr(asyncpg, "connect", connect)
+    for question in ("main", ""):
+        reply = asyncio.run(codegraph.ask("docs", question))
+        assert reply == "The code graph did not answer within 5 seconds."
+    assert seen["command_timeout"] == codegraph.TIMEOUT == 5 and seen["closed"]
+
+
+def hold_graph_lock(stack, seconds: float):
+    """A second session holding graph_node locked, so every code_map query waits on it."""
+    import asyncio
+    import threading
+
+    import asyncpg
+
+    held = threading.Event()
+
+    async def hold():
+        connection = await asyncpg.connect(
+            host=stack.host,
+            port=stack.port,
+            user=stack.env["DB_USERNAME"],
+            password=stack.env["DB_PASSWORD"],
+            database=stack.database,
+        )
+        try:
+            async with connection.transaction():
+                await connection.execute("LOCK TABLE graph_node IN ACCESS EXCLUSIVE MODE")
+                held.set()
+                await asyncio.sleep(seconds)
+        finally:
+            await connection.close()
+
+    thread = threading.Thread(target=lambda: asyncio.run(hold()), daemon=True)
+    thread.start()
+    assert held.wait(30)
+    return thread
+
+
+@pytest.mark.slow
+@needs_graphify
+def test_m1_a_blocked_code_graph_answers_with_the_timeout_within_the_limit(stack):
+    folder = stack.folder("qa-slow", {"app.py": MAIN_A})
+    ok(stack.digest(folder, extra=with_graphify(stack)))
+    thread = hold_graph_lock(stack, 20)
+    [reply] = code_map(stack, [("qa-slow", "main")])
+    thread.join()
+    assert reply["reply"] == "The code graph did not answer within 5 seconds.", reply
+    assert 4500 <= reply["ms"] < 10000, reply["ms"]
+    [after] = code_map(stack, [("qa-slow", "main")])
+    assert "helper_a" in after["reply"], after
+
+
+@pytest.mark.slow
+@needs_graphify
+def test_security_low_a_reset_clears_a_graph_whose_documents_are_gone(stack):
+    folder = stack.folder("qa-orphan", {"app.py": MAIN_A})
+    ok(stack.digest(folder, extra=with_graphify(stack)))
+    assert graph_rows(stack, "qa-orphan")[0]
+    # As a reset that failed after Cognee's delete leaves it: documents gone, graph kept
+    stack.sql(
+        "DELETE FROM data WHERE dataset_id IN (SELECT id FROM datasets WHERE name = 'qa-orphan')"
     )
-    reply = "\n".join(item.text for item in result.content)
-    assert "step_00" in reply
-    # The SRS token: characters / 4
-    assert len(reply) / 4 <= 2000, (len(reply) / 4, reply[-300:])
+    stack.sql("DELETE FROM datasets WHERE name = 'qa-orphan'")
+
+    report = ok(stack.reset(folder))
+    assert "deleted:  0 document(s) from the memory (qa-orphan)" in report, report
+    assert graph_rows(stack, "qa-orphan") == ([], [])
+    [reply] = code_map(stack, [("qa-orphan", "main")])
+    assert reply["reply"].startswith("No code map for qa-orphan"), reply
+
+
+@pytest.mark.slow
+def test_security_low_a_reset_before_any_graph_table_still_refuses_cleanly(stack):
+    folder = stack.folder("qa-never", {"n.md": "# Never digested\n\nA note."})
+    done = stack.reset(folder)
+    assert done.returncode != 0
+    output = done.stdout + done.stderr
+    assert "nothing named 'qa-never'" in output, output
+    assert "Traceback" not in output and "UndefinedTable" not in output, output
