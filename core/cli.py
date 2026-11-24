@@ -215,7 +215,7 @@ async def _each(folders: list[Path], step: Callable[[Path], Awaitable[None]]) ->
 
 async def digest_one(target: Path) -> None:
     """Digest one folder's markdown and the code cards of its code map into one brain."""
-    from core import codecards, ingest
+    from core import codecards, codegraph, ingest
 
     target = target.resolve()
     name = config.namespace(target)
@@ -235,8 +235,11 @@ async def digest_one(target: Path) -> None:
     if not documents and not cards:
         raise SystemExit(f"no markdown under {target}, and no code map to remember: {code_map}")
     report = await ingest.ingest(target, name, documents, cards)
+    # From this digest's map only, as the cards are: a failed map leaves no stale graph
+    graph = await codegraph.replace(name, codecards.nodes(target, name) if built else {})
     # One list governs both, so what it keeps from either is kept from both (NFR-SEC-03)
     _print_report(target, report, sorted({*skipped, *kept}), code_map)
+    print(f"graph:    {graph[0]} code node(s) and {graph[1]} connection(s), for code_map")
 
 
 def _print_report(target: Path, report: IngestReport, skipped: list[Path], code_map: str) -> None:
