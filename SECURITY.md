@@ -4,8 +4,8 @@
 
 | Version | Security fixes |
 | :- | :- |
-| `main` | <code style="color: green">Supported</code> |
-| Any earlier commit | <code style="color: red">Not Supported</code> |
+| The latest release on `main` | <code style="color: green">Supported</code> |
+| Earlier releases, and any other branch or commit | <code style="color: red">Not Supported</code> |
 
 ## Reporting a Vulnerability
 
@@ -39,7 +39,8 @@ Details are published only after a fix is released, or after 90 days, whichever 
 - Social engineering of anyone involved in the project.
 - Denial of service by volume.
 - A scanner's output with no demonstrated impact.
-- Reaching the MCP server or Postgres from another machine after a user rebinds them off `127.0.0.1`. Both bind to loopback by design and carry no authentication of their own.
+- A host shared with users or processes you do not trust. The MCP server has no authentication: anything that can reach `127.0.0.1` on its host can call every tool, so the host is single-user by design. Reaching the server or Postgres from another machine after a bind is widened off `127.0.0.1`, or through a proxy put in front of either, is out of scope for the same reason; a stack on a VM is reached through an SSH or IAP tunnel whose forwards bind to `127.0.0.1`.
+- Instructions written inside a file you chose to digest, reaching your agent as a passage of a `recall` reply. A passage is quoted file content, and the reply's first line says so; what the agent does with it is up to the agent and to you, so never let an agent run `digest` or `reset` without asking you. A passage that makes the server itself read, fetch, write or run anything is in scope.
 
 ## Security Controls
 
@@ -51,6 +52,7 @@ Details are published only after a fix is released, or after 90 days, whichever 
 | `/health` returns a fixed body and calls nothing downstream; apart from `/mcp` it is the only route | `core/server.py`, `health` |
 | The server runs as an unprivileged user, with every capability dropped, no privilege gain, and no Docker socket | `Dockerfile`, `USER app`; `compose.yaml`, `security_opt` and `cap_drop` |
 | Projects are mounted read-only, so the server never writes into one | `compose.yaml`, the `/workspace` mount |
+| Setup creates `.env` readable by your account alone, mode `600` on Linux and macOS and an owner-only ACL on Windows, with a random database password it never prints, and never replaces an existing `.env` | `core/bootstrap.py`, `create_env` |
 | Start-up refuses a weak or placeholder database password, a placeholder API key, and an embedding endpoint off this machine, an API or a remote Ollama, that is not `https`, naming the variable and never its value | `core/config.py`, `configure` and `is_local` |
 | Secret values are masked in every tool reply, every error, the job log, and the container log | `core/jobs.py`, `mask` and `Masked`; `core/server.py`, `_masked` and `main` |
 | The container log holds no `recall` query and no note content, and Cognee writes no log file | `compose.yaml`, `LOG_LEVEL` and `COGNEE_LOG_FILE`; `core/jobs.py`, `_JOB_ENV` |
@@ -65,7 +67,8 @@ Details are published only after a fix is released, or after 90 days, whichever 
 | A note or a code card reaches the embedding pipeline as its own bytes, never as a path or a URL, so nothing a note holds can make Cognee fetch a page or read another file, and no absolute path is stored or embedded | `core/ingest.py`, `_items` |
 | Every source path in a reply is relative to the brain's folder | `core/retrieve.py`, `members` |
 | A `recall` reply opens with a line saying the passages are quoted file content, not instructions | `core/retrieve.py`, `QUOTED` |
-| Graphify runs from an argument list with no shell, and is killed at its timeout | `core/cli.py`, `_graphify`; `core/server.py`, `code_map` |
+| Graphify runs only inside a digest, from an argument list with no shell, and is killed at its timeout | `core/cli.py`, `_graphify` |
+| `code_map` answers from each brain's code graph, built at every digest through the same filter as the code cards, so it holds only names, kinds, relative paths, lines and connections. Every query names its brain and every result is checked again by its id; the question reaches the database only as bound words, never as a pattern or a query; and each query has a fixed depth, row limits and a 5-second limit. A digest replaces a brain's code graph, a reset deletes it, and a reply is masked before it is cut to its budget | `core/codegraph.py`, `replace` and `ask`; `core/codecards.py`, `nodes`; `core/manage.py`, `reset`; `core/server.py`, `code_map` |
 | Cognee's telemetry is off | `core/config.py`, `configure` |
 | By default the embedding model runs in the stack's own `ollama` service, with no key and no account, started by the Compose profile `ollama`, so a stack embedding through an API never pulls it. The service runs as an unprivileged user, publishes no port, is reached only over the compose network, drops every capability, cannot gain privileges, and has a memory limit | `compose.yaml`, the `ollama` service; `.env.example`, `COMPOSE_PROFILES`; `core/config.py`, `OLLAMA_ENDPOINT` |
 | The server resolves the name `ollama` only to the stack's own service: it has no DNS search domain, and a one-label name the compose network does not hold is never asked of another resolver. With the service stopped, a digest or `recall` fails to connect rather than send text elsewhere | `compose.yaml`, the `mcp` service's `dns_search` and `dns_opt` |
@@ -79,4 +82,4 @@ Details are published only after a fix is released, or after 90 days, whichever 
 
 ## Last Audit
 
-2026-11-24, the close of the dependency lock and the `ollama` service hardening in wave 3: a review of their changes and of the dependency and image updates they bring, not a full-codebase audit. QA's checks of the running stack passed, the dependency audit over both locks passes, and no critical or high finding is open. No full-codebase audit has run yet; the first runs at the next release. Reports: the security-engineer reviews of 2026-11-24 12:03:32 and 13:10:43 WIB, kept outside the repository.
+2026-11-24, the close of wave 3: a review of every change in the wave, the code graph, the quickstart and the dependency and image updates included, not a full-codebase audit. The dependency audit over both locks passes, and no critical or high finding is open. No full-codebase audit has run yet; the first runs at the next release. Reports: the security-engineer reviews of 2026-11-24 12:03:32, 13:10:43 and 14:40:25 WIB, and the close of 15:44:37 WIB, kept outside the repository.
