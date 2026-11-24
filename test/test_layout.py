@@ -1,6 +1,8 @@
 # What a review of the files can prove: the F-015 layout, and the compose, Dockerfile and
 # command settings that F-010 and F-005 rely on. The running stack is checked by QA by hand.
 import re
+import shutil
+import subprocess
 import tomllib
 from pathlib import Path
 
@@ -182,3 +184,112 @@ def test_fix_r3_15_the_jobs_module_header_is_at_most_three_comment_lines():
     lines = (REPO / "core" / "jobs.py").read_text("utf-8").splitlines()
     header = lines[: lines.index("from __future__ import annotations")]
     assert all(line.startswith("#") for line in header) and len(header) <= 3, header
+
+
+# F-006: the stack's own Ollama service (NFR-SEC-02, NFR-SEC-07, NFR-SEC-21, NFR-RES-01)
+
+MODEL = "bge-m3:567m"
+
+
+def test_nfr_sec_07_the_ollama_image_is_pinned_and_reached_only_on_the_network():
+    ollama = compose("compose.yaml")["services"]["ollama"]
+    image, tag = ollama["image"].rsplit(":", 1)
+    assert image == "ollama/ollama" and re.fullmatch(r"\d+\.\d+\.\d+", tag)
+    assert "ports" not in ollama and "expose" not in ollama
+    assert ollama["volumes"] == ["pmb-ollama:/root/.ollama"]
+    assert ollama["mem_limit"]
+
+
+def test_nfr_sec_07_the_model_is_pulled_by_its_exact_tag_and_matches_the_example():
+    ollama = compose("compose.yaml")["services"]["ollama"]
+    entry = " ".join(ollama["entrypoint"])
+    assert f"ollama pull {MODEL}" in entry and "latest" not in entry
+    assert ollama["healthcheck"]["test"] == ["CMD", "ollama", "show", MODEL]
+    example = (REPO / ".env.example").read_text("utf-8")
+    assert f"\nEMBEDDING_MODEL={MODEL}\n" in example
+    assert "\nEMBEDDING_PROVIDER=ollama\n" in example
+
+
+@pytest.mark.parametrize("service", ["ollama", "folders"])
+def test_nfr_sec_21_the_new_services_drop_every_capability(service):
+    settings = compose("compose.yaml")["services"][service]
+    assert "no-new-privileges:true" in settings["security_opt"]
+    assert settings["cap_drop"] == ["ALL"]
+    assert set(settings.get("cap_add") or []) <= {"CHOWN"}
+
+
+@pytest.mark.parametrize("service", ["ollama", "folders"])
+def test_nfr_sec_13_the_new_services_rotate_their_log(service):
+    assert compose("compose.yaml")["services"][service]["logging"]["options"]["max-size"]
+
+
+def test_fr_set_09_the_vault_mount_defaults_inside_the_checkout():
+    services = compose("compose.yaml")["services"]
+    assert "${PMB_DOCS:-./graph/_vault}:/docs" in services["mcp"]["volumes"]
+    assert services["folders"]["volumes"] == ["${PMB_DOCS:-./graph/_vault}:/docs"]
+    assert "../docs" not in (REPO / "compose.yaml").read_text("utf-8")
+
+
+# Round 1 of wave 2 (F-006): graph/ ships in the clone, folders hands over only an empty root dir
+
+
+def git(*args: str) -> subprocess.CompletedProcess:
+    return subprocess.run(["git", *args], cwd=REPO, capture_output=True, text=True)
+
+
+@pytest.mark.skipif(
+    shutil.which("git") is None or not (REPO / ".git").exists(), reason="not a git checkout"
+)
+def test_c1_graph_gitkeep_is_tracked_and_everything_else_in_graph_is_ignored():
+    assert git("check-ignore", "-q", "graph/.gitkeep").returncode == 1
+    assert git("check-ignore", "-q", "graph/docs/x.json").returncode == 0
+    assert git("check-ignore", "-q", "graph/_vault/graph/code/x/GRAPH_REPORT.md").returncode == 0
+    listed = git("status", "--short", "-uall", "--", "graph").stdout.split("\n")
+    assert [line[3:] for line in listed if line] == ["graph/.gitkeep"]
+
+
+def test_c2_folders_hands_over_only_an_empty_root_owned_vault():
+    folders = compose("compose.yaml")["services"]["folders"]
+    command = folders["command"]
+    assert command[:2] == ["find", "/docs"] and "/app/graph" not in command
+    assert command[command.index("-user") + 1] == "0" and "-empty" in command
+    assert command[-4:] == ["chown", "app:app", "{}", ";"]
+
+
+def test_c3_setup_no_longer_says_followed_by_pmb_digest():
+    setup = (REPO / ".claude" / "commands" / "pmb-setup.md").read_text("utf-8")
+    assert "followed by `/pmb-digest`" not in setup and "followed by /pmb-digest" not in setup
+
+
+def test_c4_ollama_truncates_at_a_2048_token_context():
+    ollama = compose("compose.yaml")["services"]["ollama"]
+    assert ollama["environment"]["OLLAMA_CONTEXT_LENGTH"] == "2048"
+
+
+def test_c_readme_starts_folders_with_no_deps():
+    readme = (REPO / "README.md").read_text("utf-8")
+    assert "docker compose up -d --no-deps folders ollama mcp" in readme
+    assert "--no-deps ollama mcp" not in readme
+
+
+def test_fr_set_09_the_folders_service_reaches_nothing_and_gates_the_server():
+    services = compose("compose.yaml")["services"]
+    assert services["folders"]["network_mode"] == "none"
+    assert services["mcp"]["depends_on"]["folders"]["condition"] == "service_completed_successfully"
+
+
+def test_nfr_res_01_the_memory_limits_fit_the_proposed_machine():
+    services = compose("compose.yaml")["services"]
+    sizes = {"m": 2**20, "g": 2**30}
+    total = 0
+    for name in ("ollama", "mcp"):
+        limit = str(services[name]["mem_limit"])
+        total += int(limit[:-1]) * sizes[limit[-1]]
+    # Postgres, sized for 2 GiB with 256 MB of shared buffers, fits beside both within 4 GiB
+    assert total + 512 * 2**20 <= 4 * 2**30
+
+
+def test_fr_emb_04_setup_no_longer_pulls_a_model_on_the_host():
+    setup = (REPO / ".claude" / "commands" / "pmb-setup.md").read_text("utf-8")
+    assert "ollama pull" not in setup and "ollama list" not in setup
+    assert "`postgres`, `ollama` and `mcp` are all healthy" in setup
