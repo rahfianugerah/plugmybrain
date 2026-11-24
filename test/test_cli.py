@@ -53,6 +53,7 @@ def test_nfr_sec_16_graphify_runs_from_an_argument_list_with_its_flags(monkeypat
         "--code-only",
         "--out",
         out,
+        *cli._excludes(),
     ]
     assert cluster == ["/usr/local/bin/graphify", "cluster-only", out, "--no-label", "--no-viz"]
     for kwargs in (extract_kwargs, cluster_kwargs):
@@ -93,7 +94,8 @@ def test_fr_code_13_an_empty_graph_over_an_unreadable_folder_quotes_the_os_error
 
     def unreadable(top, onerror=None, **kwargs):
         for entry in walk(top, onerror=onerror, **kwargs):
-            if entry[0].endswith("src"):
+            # os.walk without onerror skips what it cannot read, as kept_out's walk does
+            if entry[0].endswith("src") and onerror:
                 onerror(PermissionError(13, "Permission denied", entry[0]))
             yield entry
 

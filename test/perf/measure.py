@@ -53,17 +53,18 @@ def parse(reply: str) -> tuple[str, list[str], int]:
         return ("empty" if "matches that" in reply else "error"), [], 0
     cited = [name for name in line[len("sources: ") :].split(", ") if name]
     # A header names a cited file: a passage quoting a reply's format holds `--- ` lines too
-    headers = {f"--- {name}" for name in cited} | {f"--- {name} (note)" for name in cited}
+    headers = {f"--- {name}{kind}" for name in cited for kind in ("", " (note)", " (code)")}
     return "ok", cited, sum(1 for line in lines if line in headers)
 
 
 def corpus(folder: Path) -> tuple[dict[str, int], dict[str, list[int]]]:
-    """Characters of every markdown file in a brain's folder, by relative path and by name."""
+    """Characters of every file a reply may cite, notes and source alike, by relative path and
+    by name: a code card cites its source file since wave 2."""
     by_path: dict[str, int] = {}
     by_name: dict[str, list[int]] = {}
-    for path in folder.rglob("*.md"):
+    for path in folder.rglob("*"):
         relative = path.relative_to(folder)
-        if any(part in SKIP_DIRS for part in relative.parts[:-1]):
+        if not path.is_file() or any(part in SKIP_DIRS for part in relative.parts[:-1]):
             continue
         size = len(path.read_text(encoding="utf-8", errors="replace"))
         by_path[relative.as_posix()] = size
@@ -155,8 +156,9 @@ async def cold(url: str, container: str, question: dict) -> dict:
 
 
 async def run(options) -> dict:
-    plan = json.loads((HERE / "questions.json").read_text(encoding="utf-8"))
+    plan = json.loads(options.questions.read_text(encoding="utf-8"))
     questions = plan["questions"]
+    # A folder is relative to the checkout, or absolute, as in a plan for a test stack
     files = {brain: corpus((REPO / rel).resolve()) for brain, rel in plan["folders"].items()}
     code = [q for q in questions if q["code"]]
 
@@ -243,6 +245,10 @@ def check() -> None:
     assert parse(reply) == ("ok", ["a.md", "rules/b.md"], 2)
     quoting = "sources: a.md\n\n--- a.md (note)\n--- [path/file-1.md] (note)\n--- [path/src."
     assert parse(quoting) == ("ok", ["a.md"], 1)
+    code = (
+        "sources: a.md, core/x.py\n\n--- a.md (note)\nx\n\n--- core/x.py (code)\nsource: core/x.py"
+    )
+    assert parse(code) == ("ok", ["a.md", "core/x.py"], 2)
     assert parse("Nothing in docs matches that.")[0] == "empty"
     assert parse("no documents in docs")[0] == "error"
     files = ({"rules/b.md": 50}, {"a.md": [30, 10], "b.md": [50]})
@@ -259,6 +265,7 @@ def main() -> None:
     parser.add_argument("--cold", type=int, default=3, help="server restarts, each timed")
     parser.add_argument("--rounds", type=int, default=5, help="passes over the question set")
     parser.add_argument("--out", type=Path)
+    parser.add_argument("--questions", type=Path, default=HERE / "questions.json")
     parser.add_argument("--check", action="store_true")
     options = parser.parse_args()
     if options.check:
