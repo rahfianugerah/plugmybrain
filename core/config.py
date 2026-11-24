@@ -26,11 +26,12 @@ GRAPH_DIR = (
     Path(_graph_dir) if Path(_graph_dir).is_absolute() else REPO_ROOT / (_graph_dir or "graph")
 ).resolve()
 
-# The one Obsidian vault every brain generates into; a digested folder is only ever read
+# The one vault every brain generates into; a digested folder is only ever read. By default
+# inside the ignored graph/, named so no brain matches it and a reset never deletes it
 DOCS = (
     Path(os.environ["PMB_DOCS"]).resolve()
     if os.getenv("PMB_DOCS")
-    else (REPO_ROOT.parent / "docs").resolve()
+    else (REPO_ROOT / "graph" / "_vault").resolve()
 )
 
 # Where compose mounts PMB_WORKSPACE, read-only
@@ -53,7 +54,8 @@ FLAT_THRESHOLD = int(os.getenv("PMB_INDEX_THRESHOLD", "10000"))
 
 # Embedding providers that run on this machine and need no key
 LOCAL_PROVIDERS = frozenset({"ollama"})
-OLLAMA_ENDPOINT = "http://host.docker.internal:11434/api/embed"
+# The stack's own ollama service, on the compose network only
+OLLAMA_ENDPOINT = "http://ollama:11434/api/embed"
 
 # The most a chunk may hold, in the embedding model's tokens, so a hit points at a paragraph
 MAX_CHUNK_TOKENS = 350
