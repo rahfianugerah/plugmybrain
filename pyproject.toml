@@ -8,19 +8,21 @@ requires-python = ">=3.13"
 [project.scripts]
 pmb = "core.cli:main"
 
-# The test and audit tools CI installs, never the image. Runtime pins are in requirements.txt
+# The test and audit tools CI installs, never the image, and the input of requirements-ci.lock.
+# Runtime pins are in requirements.txt; a package both use takes the runtime version
 [project.optional-dependencies]
 dev = [
     "bandit==1.9.4",
     "pip-audit==2.10.1",
     "pytest==9.1.1",
-    "PyYAML==6.0.3",
+    "PyYAML==6.0.4",
     "ruff==0.16.2",
     "testcontainers==4.15.0",
 ]
 
+# The setuptools of requirements.lock: CI builds the project with no build isolation
 [build-system]
-requires = ["setuptools==83.0.0"]
+requires = ["setuptools==84.2.1"]
 build-backend = "setuptools.build_meta"
 
 [tool.setuptools.packages.find]
