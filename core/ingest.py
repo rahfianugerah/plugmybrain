@@ -1,10 +1,12 @@
-# Ingestion: add, chunk, embed, drop what left the folder, then the index cognee does not create.
+# Ingestion of the notes and the code cards: add, chunk, embed, drop what left the folder, then
+# the index cognee does not create.
 from __future__ import annotations
 
 import hashlib
 import math
 import re
 from dataclasses import dataclass, field
+from itertools import chain
 from pathlib import Path
 from uuid import NAMESPACE_OID, uuid5
 
@@ -24,9 +26,9 @@ _LISTS = re.compile(r"lists\s*=\s*'?(\d+)'?")
 class IngestReport:
     dataset: str
     ingested: int = 0
-    # Documents of this brain whose file was edited or deleted since the last digest
+    cards: int = 0
+    # Notes and cards of this brain whose file was edited or deleted since the last digest
     removed: int = 0
-    skipped: list[Path] = field(default_factory=list)
     indexes_created: list[str] = field(default_factory=list)
     indexes_skipped: list[str] = field(default_factory=list)
     indexes_rebuild_due: list[str] = field(default_factory=list)
@@ -155,51 +157,57 @@ async def _pipeline():
     ]
 
 
-def _items(documents: list[Path], target: Path, dataset: str) -> tuple[list, list[str]]:
+def _items(
+    documents: list[Path], cards: dict[str, str], target: Path, dataset: str
+) -> tuple[list, list[str]]:
     """One cognee DataItem per distinct content, and a line for each file that repeats one."""
     from cognee.tasks.ingestion.data_item import DataItem
+
+    # A card goes in as its text, which opens with `source: ` so cognee never reads it as a path
+    notes = ((p.relative_to(target).as_posix(), p.read_bytes(), str(p)) for p in documents)
+    code = ((label, text.encode(), text) for label, text in cards.items())
 
     # One row per brain and content, never cognee's shared one: an identical file in two brains
     # then keeps its own path, NodeSet tag and delete. Identical bytes in one brain are one row
     items: list[DataItem] = []
     duplicates: list[str] = []
     seen: dict[str, str] = {}
-    for path in documents:
-        relative = path.relative_to(target).as_posix()
-        digest = hashlib.sha256(path.read_bytes()).hexdigest()
+    for relative, content, data in chain(notes, code):
+        digest = hashlib.sha256(content).hexdigest()
         if digest in seen:
             duplicates.append(f"{relative} is identical to {seen[digest]}")
             continue
         seen[digest] = relative
         data_id = uuid5(NAMESPACE_OID, f"{dataset}:{digest}")
-        items.append(DataItem(data=str(path), label=relative, data_id=data_id))
+        items.append(DataItem(data=data, label=relative, data_id=data_id))
     return items, duplicates
 
 
-async def ingest(target: Path, dataset: str) -> IngestReport:
-    """Ingest every markdown file under `target` into `dataset`, drop what left it, then index."""
+async def claim(target: Path, dataset: str) -> None:
+    """Refuse a digest that would mix the memory up: another model, or another folder's brain."""
+    from core import manage
+
+    problem = await manage.embedding_mismatch(record=True) or await manage.claim(dataset, target)
+    if problem:
+        raise SystemExit(problem)
+
+
+async def ingest(
+    target: Path, dataset: str, documents: list[Path], cards: dict[str, str]
+) -> IngestReport:
+    """Store the notes and code cards of `target` in `dataset`, drop what left it, then index.
+
+    `claim` runs first. A card's label is its source path, which never ends like a note's.
+    """
     import cognee
     from cognee.modules.pipelines import run_pipeline
 
     from core import manage
 
-    if not target.is_dir():
-        raise SystemExit(f"not a directory: {target}")
-    target = target.resolve()
-    documents, skipped = config.collect_documents(target)
-    if not documents:
-        raise SystemExit(f"no markdown found under {target}, so there is nothing to remember.")
-
-    problem = await manage.embedding_mismatch(record=True)
-    if problem:
-        raise SystemExit(problem)
-    problem = await manage.claim(dataset, target)
-    if problem:
-        raise SystemExit(problem)
-
-    items, duplicates = _items(documents, target, dataset)
+    items, duplicates = _items(documents, cards, target, dataset)
+    # Each card opens with its own path, so no card repeats another
     report = IngestReport(
-        dataset=dataset, ingested=len(items), skipped=skipped, duplicates=duplicates
+        dataset=dataset, ingested=len(items) - len(cards), cards=len(cards), duplicates=duplicates
     )
 
     # The NodeSet tag reaches every chunk, so a recall filters by brain inside the query
