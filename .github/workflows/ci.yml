@@ -1,0 +1,113 @@
+# CI on every push and pull request: the secret, code and dependency audits, ruff, and pytest
+# against PostgreSQL with pgvector. Read-only token, no repository secret, actions pinned by SHA.
+name: ci
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # gitleaks reads the pushed commits from the history
+          fetch-depth: 0
+          persist-credentials: false
+
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          # The Dockerfile's base image runs the same version
+          python-version: "3.13.18"
+
+      - name: Install gitleaks, the release binary checked against its published SHA-256
+        env:
+          VERSION: 8.30.1
+          SHA256: 551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb
+        run: |
+          cd "$RUNNER_TEMP"
+          curl -sSfL -o gitleaks.tar.gz "https://github.com/gitleaks/gitleaks/releases/download/v${VERSION}/gitleaks_${VERSION}_linux_x64.tar.gz"
+          echo "${SHA256}  gitleaks.tar.gz" | sha256sum --check --strict
+          tar -xzf gitleaks.tar.gz gitleaks
+
+      - name: gitleaks over the pushed commits
+        env:
+          BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
+        run: |
+          # A new branch, or a base the history lacks, scans everything reachable from this commit
+          range="$GITHUB_SHA"
+          if git cat-file -e "${BASE}^{commit}" 2>/dev/null; then range="$BASE..$GITHUB_SHA"; fi
+          "$RUNNER_TEMP/gitleaks" git --redact --verbose --log-opts="$range" .
+
+      - name: Install the pinned dependencies and the dev tools
+        run: python -m pip install -r requirements.txt -e ".[dev]"
+
+      - name: bandit, failing on a high-severity finding
+        # Each skip, with its reason, goes in [tool.bandit] in pyproject.toml
+        run: bandit -c pyproject.toml -r core --severity-level high
+
+      - name: pip-audit, failing on a high finding in a direct dependency
+        run: |
+          # pip-audit grades nothing, so a direct dependency's finding takes its GHSA severity.
+          # Written exceptions, CTO 2026-11-24; --ignore-vuln drops each from the JSON graded below.
+          # PYSEC-2026-3816, cognee 1.4.2: PlugMyBrain never starts Cognee's FastAPI app (cognee.api.client), which holds the settings route; core/server.py is the only HTTP server. Remove with F-017, the lock item
+          # CVE-2026-115563, mcp 2.0.0: only in mcp.client.auth; this is a server and uses no mcp client. Remove with F-017, the lock item
+          pip-audit --skip-editable --vulnerability-service osv --format json \
+            --ignore-vuln PYSEC-2026-3816 --ignore-vuln CVE-2026-115563 \
+            --output "$RUNNER_TEMP/audit.json" || true
+          python - "$RUNNER_TEMP/audit.json" <<'PY'
+          import json
+          import re
+          import sys
+          import urllib.request
+          from pathlib import Path
+
+
+          def canonical(name):
+              return re.sub(r"[-_.]+", "-", name).lower()
+
+
+          def severity(ids):
+              """The GHSA severity of one finding; UNKNOWN fails closed."""
+              for vuln_id in ids:
+                  if vuln_id.startswith("GHSA-"):
+                      url = f"https://api.osv.dev/v1/vulns/{vuln_id}"
+                      with urllib.request.urlopen(url, timeout=30) as response:
+                          record = json.load(response)
+                      return record.get("database_specific", {}).get("severity") or "UNKNOWN"
+              return "UNKNOWN"
+
+
+          direct = {
+              canonical(re.match(r"[A-Za-z0-9._-]+", line).group())
+              for line in Path("requirements.txt").read_text().splitlines()
+              if line.strip() and not line.startswith("#")
+          }
+          blocking = 0
+          for dependency in json.loads(Path(sys.argv[1]).read_text())["dependencies"]:
+              name = canonical(dependency["name"])
+              for vuln in dependency.get("vulns", []):
+                  ids = [vuln["id"], *vuln.get("aliases", [])]
+                  level = severity(ids) if name in direct else "transitive"
+                  fixed = ", ".join(vuln.get("fix_versions", [])) or "none"
+                  print(f"{name} {dependency['version']} {vuln['id']}: {level}, fixed in {fixed}")
+                  blocking += level in {"HIGH", "CRITICAL", "UNKNOWN"}
+          if blocking:
+              sys.exit(
+                  f"{blocking} high finding(s) in a direct dependency. A fix that needs a "
+                  "cognee, mcp or graphifyy bump goes to the CTO, per NFR-MAINT-01."
+              )
+          PY
+
+      - name: ruff
+        run: |
+          ruff format --check .
+          ruff check .
+
+      - name: pytest, with PostgreSQL and pgvector from testcontainers and the embedding stub
+        run: python -m pytest
