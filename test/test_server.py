@@ -207,6 +207,23 @@ def test_nfr_sec_14_an_error_raised_inside_a_tool_reaches_the_client_masked(secr
     with pytest.raises(ToolError) as error:
         call("recall", {"query": "q", "brain": "docs"})
     assert PASSWORD not in str(error.value) and API_KEY not in str(error.value)
+    # F-017, mcp 2.2.0: the tool's own text, masked, after the SDK's prefix; never the SDK's
+    # generic message, and no cause that carries the original
+    assert str(error.value) == (
+        "Error executing tool recall: connection to postgresql://pmb:[DB_PASSWORD]@db failed, "
+        "key [EMBEDDING_API_KEY]"
+    )
+    assert error.value.__cause__ is None or PASSWORD not in str(error.value.__cause__)
+
+
+def test_nfr_sec_14_masked_raises_a_tool_error_with_no_cause(secrets):
+    async def failing():
+        raise RuntimeError(f"password {PASSWORD}")
+
+    with pytest.raises(ToolError) as error:
+        run(server._masked(failing)())
+    assert str(error.value) == "password [DB_PASSWORD]"
+    assert error.value.__cause__ is None and error.value.__suppress_context__
 
 
 def test_nfr_sec_14_a_reply_quoting_a_secret_is_masked(secrets, monkeypatch):

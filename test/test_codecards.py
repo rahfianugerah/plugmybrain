@@ -518,6 +518,76 @@ def test_b1_a_link_to_a_listed_file_is_kept_from_graphify(monkeypatch, tmp_path)
     assert list(cards) == ["a1.py"] and "qamarker" not in json.dumps(cards)
 
 
+# D12, fixed in F-017: a link whose name holds a character Graphify's exclude parser reads as
+# syntax (trailing whitespace, a carriage return, a tab, a backslash, a space before #). The
+# names are made up here; the documents name the class only. Linux, which can create them
+
+SYNTAX_NAMES = ["s ", "r\r", "c #d", "e\\#f", "t\tu", "\\", "c #d.py", "e\\#f.py", "t\tu.py"]
+
+
+def test_d12_literal_puts_each_parser_syntax_character_in_a_one_character_class():
+    assert cli._literal("s ") == "s[ ]"
+    assert cli._literal("r\r") == "r[\r]"
+    assert cli._literal("t\tu") == "t[\t]u"
+    assert cli._literal("e\\#f") == "e[\\]#f"
+    assert cli._literal("\\") == "[\\]"
+    assert cli._literal("c #d") == "c[ ]#d"
+    # glob.escape first: a metacharacter is already a class, and stays one
+    assert cli._literal("a[1]*.py") == "a[[]1][*].py"
+    assert cli._literal("plain/name.py") == "plain/name.py"
+
+
+@pytest.mark.slow
+@needs_graphify
+@pytest.mark.skipif(os.name == "nt", reason="Windows cannot create these file names")
+def test_d12_links_named_with_parser_syntax_are_kept_from_graphify(monkeypatch, tmp_path):
+    monkeypatch.setattr(config, "GRAPH_DIR", (tmp_path / "graph").resolve())
+    monkeypatch.setattr(config, "DOCS", (tmp_path / "vault").resolve())
+    target = (tmp_path / "syntax").resolve()
+    (target / "keys").mkdir(parents=True)
+    (target / "keys" / "secrets.py").write_text(
+        "def qamarker_keys_fn():\n    return 'qamarker-keys'\n", encoding="utf-8"
+    )
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (outside / "leak.py").write_text("def qamarker_out_fn():\n    return 1\n", encoding="utf-8")
+    (target / "a1.py").write_text("def a1_function():\n    return 1\n", encoding="utf-8")
+    for i, name in enumerate(SYNTAX_NAMES):
+        aim = target / "keys" / "secrets.py" if i % 2 else outside / "leak.py"
+        (target / name).symlink_to(aim)
+
+    calls = []
+    real = cli.subprocess.run
+
+    def record(args, **kwargs):
+        calls.append(list(args))
+        return real(args, **kwargs)
+
+    monkeypatch.setattr(cli.subprocess, "run", record)
+    kept = codecards.kept_out(target)
+    assert {p.name for p in kept} >= set(SYNTAX_NAMES)
+    report = cli.map_code(target, kept)
+    assert report.endswith("GRAPH_REPORT.md"), report
+
+    pairs = list(zip(calls[0][6::2], calls[0][7::2], strict=True))
+    for name in SYNTAX_NAMES:
+        assert ("--exclude", "/" + cli._literal(name)) in pairs, repr(name)
+    graph_file = config.graph_path("syntax", "graphify-out", "graph.json")
+    assert "qamarker" not in graph_file.read_text(encoding="utf-8")
+    for question in ("qamarker_keys_fn", "qamarker_out_fn"):
+        answer = real(
+            [GRAPHIFY, "query", question, "--graph", str(graph_file)],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+        )
+        assert "qamarker-keys" not in answer.stdout and "leak.py" not in answer.stdout
+        assert "secrets.py" not in answer.stdout, answer.stdout
+    cards = codecards.cards(target, "syntax")
+    assert list(cards) == ["a1.py"] and "qamarker" not in json.dumps(cards)
+
+
 @needs_graphify
 def test_a8_three_notes_and_two_cards_read_as_three_digested(stack):
     folder = stack.folder(
@@ -535,3 +605,38 @@ def test_a8_three_notes_and_two_cards_read_as_three_digested(stack):
     listed = ok(stack.run("-m", "core.cli", "list", str(folder)))
     assert re.search(r"digested:\s+3\n", listed), listed
     assert "not digested" not in listed and "gone from the folder" not in listed
+
+
+# F-017 regression found by measure.py: graphifyy 0.9.70 answers past --budget when every node
+# fits ("Complete answer over budget ... Edges are never dropped once every node fits"), so a
+# code_map reply ran to 4,758 tokens of the 2,000 FR-CODE-02 allows. A dense call graph triggers it
+
+
+@pytest.mark.slow
+@needs_graphify
+def test_fr_code_02_a_code_map_reply_stays_within_2000_tokens(monkeypatch, tmp_path):
+    import asyncio
+
+    from core import server
+
+    monkeypatch.setattr(config, "GRAPH_DIR", (tmp_path / "graph").resolve())
+    monkeypatch.setattr(config, "DOCS", (tmp_path / "vault").resolve())
+    target = (tmp_path / "dense").resolve()
+    target.mkdir()
+    names = [f"step_{i:02d}" for i in range(30)]
+    body = "".join(
+        f"def {name}(x):\n    return "
+        + " + ".join(f"{o}(x)" for o in names if o != name)
+        + "\n\n\n"
+        for name in names
+    )
+    (target / "dense.py").write_text(body, encoding="utf-8")
+    assert cli.map_code(target).endswith("GRAPH_REPORT.md")
+
+    result = asyncio.run(
+        server.build().call_tool("code_map", {"brain": "dense", "question": "what calls step_00"})
+    )
+    reply = "\n".join(item.text for item in result.content)
+    assert "step_00" in reply
+    # The SRS token: characters / 4
+    assert len(reply) / 4 <= 2000, (len(reply) / 4, reply[-300:])
