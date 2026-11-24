@@ -39,7 +39,7 @@ PlugMyBrain is maintained by one person and open to contributions from anyone wh
    python -m pip install --no-deps --no-build-isolation -e .
    ```
 
-3. Create `.env`. On its first run, setup writes it from `.env.example` with a random `DB_PASSWORD` it never shows, and stops. Then set `PMB_WORKSPACE` in it by hand; the embedding already points at the stack's own Ollama service. **Never commit `.env`, and never delete it once the stack has run:** Postgres keeps the password its volume was created with.
+3. Create `.env`. On its first run, setup writes it from `.env.example`, readable by your account alone, with a random `DB_PASSWORD` it never shows, and stops. Then set `PMB_WORKSPACE` in it by hand; the embedding already points at the stack's own Ollama service. **Never commit or paste `.env`, and never delete it once the stack has run:** Postgres keeps the password its volume was created with.
 
    ```bash
    python -m core.bootstrap
@@ -51,7 +51,7 @@ PlugMyBrain is maintained by one person and open to contributions from anyone wh
    pytest
    ```
 
-5. Start the real stack, then run setup again, which now points Claude Code, Codex and opencode at it. The first start downloads the Ollama image and model, as the README's Setup describes:
+5. Start the real stack, then run setup again, which now points Claude Code, Codex and opencode at it. The first start downloads the Ollama image and model, as the [README's quickstart](README.md#quickstart-on-a-local-pc) describes:
 
    ```bash
    docker compose up -d --build
@@ -134,7 +134,7 @@ For a quick run while you work, `pytest -m "not slow"` skips the slow integratio
 
 ## Reporting a Bug or Requesting a Feature
 
-Open an issue with what you did, what you expected, and what happened, quoting any error verbatim, and the version or commit you used. For a digest problem, include the output of `/pmb-status`.
+Open an issue with what you did, what you expected, and what happened, quoting any error verbatim, and the version or commit you used. For a digest problem, include the output of `/pmb-status`. Never include `.env`, or any value from it.
 
 ## Reporting a Security Issue
 
