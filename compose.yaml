@@ -1,5 +1,7 @@
 # The whole system: Postgres, the local embedding model, and the MCP server that digests,
 # searches and maps. Nothing binds anything but loopback, and Ollama publishes no port at all.
+# Each image is pinned by tag and its multi-platform index digest, which
+# `docker buildx imagetools inspect <image>:<tag>` prints as Digest.
 
 # Docker's default json-file log grows without limit
 x-logging: &logging
@@ -10,7 +12,7 @@ x-logging: &logging
 
 services:
   postgres:
-    image: pgvector/pgvector:0.8.6-pg18
+    image: pgvector/pgvector:0.8.6-pg18@sha256:2ba9ca5f2e7daa0f0e7723cba1ee9167bab54efd3640516a44ac1a928dd67e7a
     restart: unless-stopped
     logging: *logging
     environment:
@@ -44,20 +46,29 @@ services:
       timeout: 5s
       retries: 10
 
-  # The default embedding: no key, no account, reached only at http://ollama:11434
+  # The default embedding: no key, no account, reached only at http://ollama:11434. In the ollama
+  # profile, which COMPOSE_PROFILES in .env turns on, so a stack embedding through an API never
+  # pulls the image
   ollama:
-    image: ollama/ollama:0.40.17
+    image: &ollama-image ollama/ollama:0.40.17@sha256:ccc42bcd3d5fcf7ab0d532b300382154e1a4da56fc666bdb313b78ebdd912754
+    profiles: [ollama]
     restart: unless-stopped
     logging: *logging
-    # Serves at once, and pulls the model by exact tag behind it until it is held: about 1.2 GB
-    # the first time, and no download or registry call once it is
+    # Not root. No passwd entry is needed: ollama finds its folder through HOME
+    user: "10001:10001"
+    depends_on:
+      ollama-volume:
+        condition: service_completed_successfully
+    # Serves at once. Behind it, once the server answers, so a held model is never mistaken for a
+    # missing one, it pulls the model by exact tag only while it is not held: about 1.2 GB the
+    # first time, and no pull or registry call once it is
     entrypoint:
       - /bin/sh
       - -c
-      - (until ollama show bge-m3:567m >/dev/null 2>&1 || ollama pull bge-m3:567m; do sleep 10; done) & exec ollama serve
+      - (until ollama list >/dev/null 2>&1; do sleep 1; done; until ollama show "$$PMB_MODEL" >/dev/null 2>&1 || ollama pull "$$PMB_MODEL"; do sleep 10; done) & exec ollama serve
     # Healthy once the model is held, not merely once the server answers
     healthcheck:
-      test: ["CMD", "ollama", "show", "bge-m3:567m"]
+      test: ["CMD-SHELL", "ollama show \"$$PMB_MODEL\""]
       interval: 30s
       timeout: 10s
       retries: 3
@@ -70,10 +81,40 @@ services:
     # 2,048 batch, and is embedded only on a retry; at 2048 /api/embed truncates it first
     environment:
       OLLAMA_CONTEXT_LENGTH: "2048"
+      # Ollama's cloud features off, so it never calls ollama.com: at every start it otherwise
+      # fetches the cloud model list and the model recommendations
+      OLLAMA_NO_CLOUD: "1"
+      # The one place the model's exact tag is written: the pull, the loop and the healthcheck
+      PMB_MODEL: bge-m3:567m
+      # Outside /root, which this user cannot enter. Docker creates /home/ollama for the mount,
+      # root's and mode 755, so the user passes through it to the volume it owns
+      HOME: /home/ollama
     # bge-m3 at 567m is about 1.2 GB in memory
     mem_limit: 2g
     volumes:
-      - pmb-ollama:/root/.ollama
+      - pmb-ollama:/home/ollama/.ollama
+
+  # Hands pmb-ollama to the user ollama runs as, model included, so nothing is pulled again: a
+  # root-run ollama wrote an existing volume, and a fresh volume's root is root's. Root here, as
+  # the image runs, with CHOWN as its only capability
+  ollama-volume:
+    image: *ollama-image
+    profiles: [ollama]
+    network_mode: none
+    logging: *logging
+    # `+`, not `;`, so a refused chown exits non-zero and ollama never starts. -h changes a link,
+    # never its target. A volume already handed over matches nothing; a run stopped partway
+    # finishes, since root enters a handed-over folder by its mode, and ollama makes each 755
+    entrypoint:
+      ["find", "/v", "-xdev", "!", "-user", "10001", "-exec", "chown", "-h", "10001:10001", "{}", "+"]
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    cap_add:
+      - CHOWN
+    volumes:
+      - pmb-ollama:/v
 
   # Docker creates a missing bind-mount folder owned by root on Linux, which app cannot write.
   # Hands over only such a folder: empty and root-owned, just created. Any other folder is left
@@ -141,6 +182,12 @@ services:
     # The host, for the tunnel's Postgres or an Ollama outside the stack, on Linux as well
     extra_hosts:
       - "host.docker.internal:host-gateway"
+    # `ollama` names only the stack's service. No search domain, so the host's cannot turn it into
+    # an outside name; and with ndots set, Docker's DNS answers a one-label name it does not hold
+    # with no address instead of asking an outside resolver. So a stopped ollama fails closed
+    dns_search: .
+    dns_opt:
+      - ndots:1
     # The server plus one digest; Docker stops it before the kernel picks Postgres
     mem_limit: 1500m
     ports:
