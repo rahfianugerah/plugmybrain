@@ -1,13 +1,18 @@
-# The image's dependencies, each pinned exactly. Mirrors the pip block in environment.yml.
+# The image's direct dependencies, each pinned exactly, and the input of requirements.lock.
+# Mirrors the pip block in environment.yml. After a change here, run the command in the header
+# of each lock again on Linux, uv 0.13.9 in the Dockerfile's base, and install only from the locks.
 
 # postgres-binary: the plain extra builds psycopg2 from source, which the slim image cannot
-cognee[postgres-binary]==1.4.2
+cognee[postgres-binary]==1.5.0
 
 # Exact: server.py builds on MCPServer from mcp.server.mcpserver, which moves between releases
-mcp==2.0.0
+mcp==2.2.0
 
 # The code map, built by tree-sitter inside the server
-graphifyy==0.9.38
+graphifyy==0.9.70
 
 asyncpg==0.31.0
 python-dotenv==1.2.2
+
+# Builds langdetect, cognee's one dependency with no wheel, from the lock with no build isolation
+setuptools==84.2.1

@@ -16,13 +16,15 @@ dependencies:
   - pip:
       # postgres-binary, not postgres: the plain extra builds psycopg2 from source and needs
       # pg_config plus a compiler. The binary extra is prebuilt wheels.
-      - cognee[postgres-binary]==1.4.2
+      - cognee[postgres-binary]==1.5.0
       # The MCP server is core/server.py, not cognee-mcp. Exact, because server.py builds on
       # MCPServer from mcp.server.mcpserver, which moves between releases.
-      - mcp==2.0.0
-      - graphifyy==0.9.38
+      - mcp==2.2.0
+      - graphifyy==0.9.70
       - asyncpg==0.31.0
       - python-dotenv==1.2.2
+      # Builds langdetect, cognee's one dependency with no wheel
+      - setuptools==84.2.1
       # The test suite's PostgreSQL container and compose parser
       - testcontainers==4.15.0
-      - PyYAML==6.0.3
+      - PyYAML==6.0.4
