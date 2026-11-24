@@ -1,5 +1,5 @@
-# The whole system: Postgres, and the MCP server that digests, searches and maps.
-# Nothing binds anything but loopback.
+# The whole system: Postgres, the local embedding model, and the MCP server that digests,
+# searches and maps. Nothing binds anything but loopback, and Ollama publishes no port at all.
 
 # Docker's default json-file log grows without limit
 x-logging: &logging
@@ -44,6 +44,59 @@ services:
       timeout: 5s
       retries: 10
 
+  # The default embedding: no key, no account, reached only at http://ollama:11434
+  ollama:
+    image: ollama/ollama:0.40.17
+    restart: unless-stopped
+    logging: *logging
+    # Serves at once, and pulls the model by exact tag behind it until it is held: about 1.2 GB
+    # the first time, and no download or registry call once it is
+    entrypoint:
+      - /bin/sh
+      - -c
+      - (until ollama show bge-m3:567m >/dev/null 2>&1 || ollama pull bge-m3:567m; do sleep 10; done) & exec ollama serve
+    # Healthy once the model is held, not merely once the server answers
+    healthcheck:
+      test: ["CMD", "ollama", "show", "bge-m3:567m"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 15m
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    # At the default 4096 an input of 2,049 to 4,096 tokens passes the context check, fails the
+    # 2,048 batch, and is embedded only on a retry; at 2048 /api/embed truncates it first
+    environment:
+      OLLAMA_CONTEXT_LENGTH: "2048"
+    # bge-m3 at 567m is about 1.2 GB in memory
+    mem_limit: 2g
+    volumes:
+      - pmb-ollama:/root/.ollama
+
+  # Docker creates a missing bind-mount folder owned by root on Linux, which app cannot write.
+  # Hands over only such a folder: empty and root-owned, just created. Any other folder is left
+  # alone. graph/ already exists in a clone, through graph/.gitkeep
+  folders:
+    build: .
+    user: root
+    network_mode: none
+    logging: *logging
+    # `;`, not `+`, so a chown refused on Docker Desktop, whose folders app can write anyway,
+    # still exits 0
+    command:
+      ["find", "/docs", "-maxdepth", "0", "-user", "0", "-empty", "!", "-perm", "-o+w",
+       "-exec", "chown", "app:app", "{}", ";"]
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    cap_add:
+      - CHOWN
+    volumes:
+      - ${PMB_DOCS:-./graph/_vault}:/docs
+
   mcp:
     build: .
     restart: unless-stopped
@@ -85,7 +138,7 @@ services:
       # The host path, to map an agent's folder onto the mount below
       PMB_WORKSPACE: ${PMB_WORKSPACE}
       PMB_WORKSPACE_MOUNT: /workspace
-    # Ollama on the host, on Linux as well as Docker Desktop
+    # The host, for the tunnel's Postgres or an Ollama outside the stack, on Linux as well
     extra_hosts:
       - "host.docker.internal:host-gateway"
     # The server plus one digest; Docker stops it before the kernel picks Postgres
@@ -97,14 +150,18 @@ services:
       - pmb-cognee:/data
       # Every project the server may digest, read-only: it never writes into one
       - ${PMB_WORKSPACE:?set PMB_WORKSPACE in .env}:/workspace:ro
-      # The Obsidian vault, the one place generated notes are written
-      - ${PMB_DOCS:-../docs}:/docs
+      # The vault, the one place generated notes are written: inside this checkout unless
+      # PMB_DOCS names one, under the ignored graph/ in a folder no brain name can match
+      - ${PMB_DOCS:-./graph/_vault}:/docs
       # Graphify's graph.json, readable from the host as well
       - ./graph:/app/graph
     depends_on:
       postgres:
         condition: service_healthy
+      folders:
+        condition: service_completed_successfully
 
 volumes:
   pmb-pgdata:
   pmb-cognee:
+  pmb-ollama:
