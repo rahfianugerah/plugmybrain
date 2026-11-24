@@ -293,3 +293,124 @@ def test_fr_emb_04_setup_no_longer_pulls_a_model_on_the_host():
     setup = (REPO / ".claude" / "commands" / "pmb-setup.md").read_text("utf-8")
     assert "ollama pull" not in setup and "ollama list" not in setup
     assert "`postgres`, `ollama` and `mcp` are all healthy" in setup
+
+
+# F-012: every dependency and image pinned (NFR-SEC-20, NFR-MAINT-01)
+
+
+def requirements(text: str) -> dict[str, str]:
+    lines = [line.split("#")[0].strip() for line in text.splitlines()]
+    return dict(line.split("==", 1) for line in lines if line)
+
+
+def test_nfr_sec_20_every_runtime_requirement_is_pinned_exactly():
+    lines = [
+        line.strip()
+        for line in (REPO / "requirements.txt").read_text("utf-8").splitlines()
+        if line.strip() and not line.startswith("#")
+    ]
+    pinned = re.compile(r"[A-Za-z0-9_.\-\[\]]+==[0-9][\w.]*")
+    assert lines and all(pinned.fullmatch(line) for line in lines), lines
+
+
+def test_nfr_sec_20_environment_mirrors_the_requirements_and_pins_the_tools():
+    env = yaml.safe_load((REPO / "environment.yml").read_text("utf-8"))
+    pip = next(item["pip"] for item in env["dependencies"] if isinstance(item, dict))
+    assert all("==" in line for line in pip)
+    runtime = requirements((REPO / "requirements.txt").read_text("utf-8"))
+    pinned = dict(line.split("==", 1) for line in pip)
+    assert {name: pinned.get(name) for name in runtime} == runtime
+    project = tomllib.loads((REPO / "pyproject.toml").read_text("utf-8"))
+    dev = dict(line.split("==", 1) for line in project["project"]["optional-dependencies"]["dev"])
+    conda = dict(
+        item.split("=", 1) for item in env["dependencies"] if isinstance(item, str) and "=" in item
+    )
+    assert conda["ruff"] == dev["ruff"] and conda["pytest"] == dev["pytest"]
+    assert pinned["testcontainers"] == dev["testcontainers"]
+    assert pinned["PyYAML"] == dev["PyYAML"]
+    assert set(dev) >= {"pytest", "testcontainers", "PyYAML", "ruff", "pip-audit", "bandit"}
+    assert all(re.fullmatch(r"[0-9][\w.]*", version) for version in dev.values())
+
+
+def test_nfr_maint_01_cognee_graphify_and_mcp_stay_pinned():
+    runtime = requirements((REPO / "requirements.txt").read_text("utf-8"))
+    assert runtime["cognee[postgres-binary]"] == "1.4.2"
+    assert runtime["graphifyy"] == "0.9.38"
+    assert runtime["mcp"] == "2.0.0"
+
+
+@pytest.mark.parametrize("name", ["compose.yaml", "compose.override.yaml", "compose.dev.yaml"])
+def test_nfr_sec_20_every_image_is_pinned_to_a_version_tag(name):
+    for service, settings in (compose(name).get("services") or {}).items():
+        if "image" in settings:
+            image = settings["image"]
+            assert ":" in image and not image.endswith(":latest"), f"{name} {service} {image}"
+
+
+def test_nfr_sec_20_both_dockerfile_stages_use_the_same_exact_python():
+    froms = re.findall(r"^FROM (\S+)", (REPO / "Dockerfile").read_text("utf-8"), re.MULTILINE)
+    assert len(froms) == 2 and froms[0] == froms[1]
+    assert re.fullmatch(r"python:\d+\.\d+\.\d+-slim-\w+", froms[0])
+
+
+def test_contract_5_the_postgres_tag_matches_the_suite():
+    conftest = (REPO / "test" / "conftest.py").read_text("utf-8")
+    tag = re.search(r'^PGVECTOR = "([^"]+)"', conftest, re.MULTILINE).group(1)
+    assert compose("compose.yaml")["services"]["postgres"]["image"] == tag
+
+
+# F-012: the CI workflow (NFR-SEC-20, NFR-TEST-02)
+
+WORKFLOW = REPO / ".github" / "workflows" / "ci.yml"
+
+
+def workflow() -> dict:
+    return yaml.safe_load(WORKFLOW.read_text("utf-8"))
+
+
+def test_nfr_sec_20_ci_runs_on_push_and_pull_request_with_a_read_only_token():
+    flow = workflow()
+    # PyYAML reads the bare `on` key as True
+    triggers = flow.get("on", flow.get(True))
+    assert set(triggers) == {"push", "pull_request"}
+    assert flow["permissions"] == {"contents": "read"}
+    assert all("permissions" not in job for job in flow["jobs"].values())
+    text = WORKFLOW.read_text("utf-8")
+    assert "pull_request_target" not in text
+    assert "secrets." not in text
+
+
+def test_nfr_sec_20_every_action_is_pinned_to_a_commit_sha():
+    steps = [step for job in workflow()["jobs"].values() for step in job["steps"]]
+    uses = [step["uses"] for step in steps if "uses" in step]
+    assert uses and all(re.fullmatch(r"[\w.-]+/[\w.-]+@[0-9a-f]{40}", use) for use in uses), uses
+    checkout = next(step for step in steps if step.get("uses", "").startswith("actions/checkout"))
+    assert checkout["with"]["persist-credentials"] is False
+
+
+def test_nfr_sec_20_and_nfr_test_02_ci_runs_every_gate_on_linux():
+    job = next(iter(workflow()["jobs"].values()))
+    assert job["runs-on"].startswith("ubuntu")
+    script = "\n".join(step.get("run", "") for step in job["steps"])
+    for command in (
+        '/gitleaks" git --redact',
+        "bandit -c pyproject.toml -r core --severity-level high",
+        "pip-audit --skip-editable",
+        "ruff format --check .",
+        "ruff check .",
+        "python -m pytest",
+        'pip install -r requirements.txt -e ".[dev]"',
+        "sha256sum --check --strict",
+    ):
+        assert command in script, command
+
+
+def test_nfr_sec_20_ci_tests_on_the_image_python_and_a_pinned_gitleaks():
+    job = next(iter(workflow()["jobs"].values()))
+    setup = next(s for s in job["steps"] if s.get("uses", "").startswith("actions/setup-python"))
+    dockerfile = (REPO / "Dockerfile").read_text("utf-8")
+    froms = re.findall(r"^FROM python:(\d+\.\d+\.\d+)", dockerfile, re.MULTILINE)
+    assert setup["with"]["python-version"] == froms[0]
+    install = next(s for s in job["steps"] if "VERSION" in (s.get("env") or {}))
+    assert re.fullmatch(r"\d+\.\d+\.\d+", install["env"]["VERSION"])
+    assert re.fullmatch(r"[0-9a-f]{64}", install["env"]["SHA256"])
