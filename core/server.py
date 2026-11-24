@@ -8,7 +8,6 @@ import functools
 import json
 import logging
 import os
-import shutil
 import sys
 from datetime import UTC, datetime
 from importlib import import_module
@@ -23,7 +22,7 @@ from pydantic import AfterValidator, Field, ValidationError
 from starlette.requests import Request
 from starlette.responses import PlainTextResponse
 
-from core import config, jobs, manage, retrieve
+from core import codegraph, config, jobs, manage, retrieve
 from core.jobs import Masked, mask
 
 INSTRUCTIONS = "\n\n".join(
@@ -338,8 +337,9 @@ def build() -> MCPServer:
 
     @server.tool(
         description=(
-            "Ask a folder's code map, which Graphify built from the source with no model. "
-            "With a question, the code that answers it and how it connects; without one, the "
+            "Ask a folder's code map, which Graphify built from the source with no model and "
+            "a digest keeps in the memory. With a question, the code whose names match it and "
+            "what each connects to; without one, the "
             "most connected parts of the codebase. `brain` is the folder's name lowercased, or "
             "the name in its .pmb."
         ),
@@ -347,35 +347,13 @@ def build() -> MCPServer:
     )
     @_masked
     async def code_map(brain: Brain, question: Text = "") -> str:
-        graph = config.graph_path(brain, "graphify-out", "graph.json")
-        if not graph.is_file():
-            return (
-                f"No code map for {brain}. Digest it first; a folder with no source code has none."
-            )
-        exe = shutil.which("graphify")
-        if exe is None:
-            return "Graphify is not installed where this server runs."
-        args = ["query", question, "--budget", "2000"] if question.strip() else ["god-nodes"]
-        process = await asyncio.create_subprocess_exec(
-            exe,
-            *args,
-            "--graph",
-            str(graph),
-            stdout=asyncio.subprocess.PIPE,
-            stderr=asyncio.subprocess.STDOUT,
-        )
-        try:
-            out, _ = await asyncio.wait_for(process.communicate(), timeout=WAIT)
-        except TimeoutError:
-            process.kill()
-            await process.wait()
-            return f"Graphify did not answer within {WAIT} seconds."
-        reply = out.decode("utf-8", errors="replace").strip() or "Graphify found nothing for that."
-        # Graphify's --budget is a target it may pass, so the reply budget of recall holds here
+        # Masked before the cut, so a cut never leaves part of a secret unmasked
+        reply = mask(await codegraph.ask(brain, question))
         limit = retrieve.REPLY_TOKENS * retrieve.CHARS_PER_TOKEN
         if len(reply) > limit:
             cut = f"\n\nCut at {retrieve.REPLY_TOKENS:,} tokens. Ask a narrower question for more."
-            reply = reply[: limit - len(cut)] + cut
+            # At a line's end, so no name is cut in half
+            reply = reply[: limit - len(cut)].rsplit("\n", 1)[0] + cut
         return reply
 
     return server

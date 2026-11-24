@@ -21,7 +21,7 @@ _IMPORTS = ("imports", "imports_from")
 
 
 @dataclass
-class _Node:
+class Node:
     file: str | None
     name: str | None
     kind: str
@@ -63,9 +63,7 @@ def cards(target: Path, brain: str) -> dict[str, str]:
     """One card per source file in the brain's graph.json, keyed by its path relative to
     `target`, built from the allowlisted fields only: paths, names, kinds, lines and edges.
     A card that says nothing past its source line is dropped, so it never takes a recall rank."""
-    target = target.resolve()
-    graph_file = config.graph_path(brain, "graphify-out", "graph.json")
-    index = _index(json.loads(graph_file.read_text(encoding="utf-8")), target)
+    index = nodes(target, brain)
     by_file: dict[str, list[str]] = defaultdict(list)
     for nid, node in index.items():
         if node.file and node.name:
@@ -77,7 +75,14 @@ def cards(target: Path, brain: str) -> dict[str, str]:
     }
 
 
-def _index(graph: dict, target: Path) -> dict[str, _Node]:
+def nodes(target: Path, brain: str) -> dict[str, Node]:
+    """Every code node of the brain's graph.json a card may name, with its connections: the one
+    filter the cards and the code graph both pass through (NFR-SEC-27)."""
+    graph_file = config.graph_path(brain, "graphify-out", "graph.json")
+    return _index(json.loads(graph_file.read_text(encoding="utf-8")), target.resolve())
+
+
+def _index(graph: dict, target: Path) -> dict[str, Node]:
     """Every code node, with its connections. A rationale node is a docstring or a comment."""
     code = [node for node in graph.get("nodes", []) if node.get("file_type") == "code"]
     files = {source: _relative(target, source) for source in {n.get("source_file") for n in code}}
@@ -103,13 +108,13 @@ def _index(graph: dict, target: Path) -> dict[str, _Node]:
     return index
 
 
-def _node(node: dict, file: str | None) -> _Node:
+def _node(node: dict, file: str | None) -> Node:
     callable_ = bool(node.get("_callable"))
     kind = "class" if node.get("_callable_class") else "function" if callable_ else "symbol"
     is_file = bool(file) and not callable_ and node.get("label") == PurePosixPath(file).name
     match = _LINE.match(str(node.get("source_location") or ""))
     line = int(match.group(1)) if match else 0
-    return _Node(file, _safe(node.get("label")), kind, line, is_file)
+    return Node(file, _safe(node.get("label")), kind, line, is_file)
 
 
 def _relative(target: Path, source: str | None) -> str | None:
@@ -136,7 +141,7 @@ def _safe(label: object) -> str | None:
     return text
 
 
-def _ref(node: _Node, here: str) -> str | None:
+def _ref(node: Node, here: str) -> str | None:
     """How the card of `here` names a node: a file by its path, another file's element by both."""
     if node.is_file:
         return node.file
@@ -145,7 +150,7 @@ def _ref(node: _Node, here: str) -> str | None:
     return node.name if node.file in (here, None) else f"{node.file} {node.name}"
 
 
-def _card(relative: str, ids: list[str], index: dict[str, _Node]) -> str:
+def _card(relative: str, ids: list[str], index: dict[str, Node]) -> str:
     """One file's card: its imports, then each element in line order with its connections."""
 
     def refs(targets: set[str]) -> str:
@@ -165,5 +170,5 @@ def _card(relative: str, ids: list[str], index: dict[str, _Node]) -> str:
     return "\n".join(lines)
 
 
-def _order(node: _Node) -> tuple[int, str]:
+def _order(node: Node) -> tuple[int, str]:
     return node.line, node.name or ""

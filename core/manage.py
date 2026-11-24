@@ -9,7 +9,7 @@ from dataclasses import dataclass, field
 from pathlib import Path, PurePosixPath
 from uuid import UUID
 
-from core import config, retrieve
+from core import codegraph, config, retrieve
 
 _META = "CREATE TABLE IF NOT EXISTS pmb_meta (key text PRIMARY KEY, value text NOT NULL)"
 # pmb_meta key holding the folder a brain is built from
@@ -339,7 +339,9 @@ async def reset(target: Path, everything: bool = False) -> ResetReport:
         # Refuses before anything is deleted when another folder still names this brain
         await _release(names[0], target)
         documents = await remove(names[0])
-        if not documents:
+        # No document owns the code graph, so Cognee's delete above leaves it
+        *_, nodes = await codegraph.replace(names[0], {})
+        if not documents and not nodes:
             raise SystemExit(
                 f"nothing named {names[0]!r} in the database. `status` shows what is there."
             )
