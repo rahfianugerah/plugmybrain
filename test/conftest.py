@@ -29,6 +29,22 @@ PGVECTOR = "pgvector/pgvector:0.8.6-pg18"
 DB_PASSWORD = "qa-only-password-4d1f7c2e"
 DIMENSIONS = 256
 _WORD = re.compile(r"[a-z0-9]+")
+# A test using one of these starts PostgreSQL in a container and cognee in a process of its own
+_SLOW_FIXTURES = {"stack", "postgres"}
+
+
+def pytest_configure(config):
+    config.addinivalue_line(
+        "markers",
+        'slow: PostgreSQL in a container, a cognee process or a 5 s walk; -m "not slow" skips it',
+    )
+
+
+def pytest_collection_modifyitems(items):
+    """Every test on the real PostgreSQL is slow, so a new one is marked without a decorator."""
+    for item in items:
+        if _SLOW_FIXTURES & set(getattr(item, "fixturenames", ())):
+            item.add_marker(pytest.mark.slow)
 
 
 def free_port() -> int:
