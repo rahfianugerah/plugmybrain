@@ -56,6 +56,8 @@ FLAT_THRESHOLD = int(os.getenv("PMB_INDEX_THRESHOLD", "10000"))
 LOCAL_PROVIDERS = frozenset({"ollama"})
 # The stack's own ollama service, on the compose network only
 OLLAMA_ENDPOINT = "http://ollama:11434/api/embed"
+# The hosts an `ollama` endpoint may name and still keep every chunk on this machine
+LOCAL_HOSTS = frozenset({"ollama", "localhost", "127.0.0.1", "::1", "host.docker.internal"})
 
 # The most a chunk may hold, in the embedding model's tokens, so a hit points at a paragraph
 MAX_CHUNK_TOKENS = 350
@@ -327,8 +329,16 @@ def embedding_signature() -> str:
     return f"{model}, {chunk_size()}-token chunks"
 
 
+def is_local() -> bool:
+    """True when the embedding never leaves this machine: Ollama in the stack or on this host."""
+    endpoint = os.getenv("EMBEDDING_ENDPOINT") or OLLAMA_ENDPOINT
+    provider = os.getenv("EMBEDDING_PROVIDER", "").lower()
+    return provider in LOCAL_PROVIDERS and urlsplit(endpoint).hostname in LOCAL_HOSTS
+
+
 def _refuse_unsafe(provider: str) -> None:
-    """Stop start-up on a weak database password, a placeholder API key, or a plain-http API.
+    """Stop start-up on a weak database password, a placeholder API key, or plain http off this
+    machine.
 
     Each message names the variable, never its value.
     """
@@ -344,9 +354,12 @@ def _refuse_unsafe(provider: str) -> None:
             "which breaks the database URL it is placed in. Set one of only those characters; "
             "Postgres only reads it when it first creates its volume."
         )
-    if provider in LOCAL_PROVIDERS:
+    if is_local():
         return
-    if _PLACEHOLDER.fullmatch(os.environ.get("EMBEDDING_API_KEY", "").strip()):
+    # A remote Ollama has no key, but still needs https
+    if provider not in LOCAL_PROVIDERS and _PLACEHOLDER.fullmatch(
+        os.environ.get("EMBEDDING_API_KEY", "").strip()
+    ):
         raise SystemExit(
             f"EMBEDDING_API_KEY is not set or still a placeholder, and {provider} is an API. Set "
             "it, or use EMBEDDING_PROVIDER=ollama to embed on this machine."
@@ -355,8 +368,8 @@ def _refuse_unsafe(provider: str) -> None:
     parts = urlsplit(endpoint)
     if endpoint and (parts.scheme != "https" or not parts.netloc):
         raise SystemExit(
-            f"EMBEDDING_ENDPOINT is not an https URL, and {provider} is an API: the key and every "
-            "chunk would cross the network in the clear. Use its https address."
+            "EMBEDDING_ENDPOINT is not an https URL, and it is off this machine: every chunk, and "
+            "any key, would cross the network in the clear. Use its https address."
         )
 
 
@@ -367,7 +380,19 @@ def configure() -> None:
     """
     from dotenv import load_dotenv
 
+    # A digest job inherits the flag below from the server, and must still read .env
+    os.environ.pop("PYTHON_DOTENV_DISABLED", None)
     load_dotenv(REPO_ROOT / ".env")
+    # Off once ours is loaded: cognee's import calls load_dotenv(override=True) on any .env up
+    # from its own folder, or the cwd under a debugger, which would undo the switches below
+    os.environ["PYTHON_DOTENV_DISABLED"] = "1"
+
+    # NFR-SEC-24: no search history, no chat-model turn analysis, no session cache.db
+    os.environ["COGNEE_LOG_SEARCH_HISTORY"] = "false"
+    os.environ["AUTO_FEEDBACK"] = "false"
+    os.environ["CACHING"] = "false"
+    # NFR-PRIV-01: litellm otherwise fetches its cost map from GitHub at import
+    os.environ["LITELLM_LOCAL_MODEL_COST_MAP"] = "True"
 
     os.environ.setdefault("DB_PROVIDER", "postgres")
     os.environ.setdefault("VECTOR_DB_PROVIDER", "pgvector")
@@ -396,8 +421,14 @@ def configure() -> None:
 
     provider = os.environ["EMBEDDING_PROVIDER"].lower()
     _refuse_unsafe(provider)
-    if provider in LOCAL_PROVIDERS and not os.getenv("EMBEDDING_ENDPOINT"):
-        os.environ["EMBEDDING_ENDPOINT"] = OLLAMA_ENDPOINT
+    if provider in LOCAL_PROVIDERS:
+        if not os.getenv("EMBEDDING_ENDPOINT"):
+            os.environ["EMBEDDING_ENDPOINT"] = OLLAMA_ENDPOINT
+        # Ollama embeds one input at a time; cognee sends one 60 s request per chunk for up to
+        # 20 documents at once. One per document keeps the queue far under the timeout
+        # ponytail: 20 in flight (cognee's data_per_batch); below ~0.35 embeddings/s it times out
+        os.environ.setdefault("EMBEDDING_BATCH_SIZE", "1")
+        os.environ.setdefault("EMBEDDING_MAX_CONCURRENT_DATA_POINTS", "1")
 
     # Refused at start-up, not at the first digest
     chunk_size()

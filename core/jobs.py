@@ -63,6 +63,8 @@ class Job:
     action: str
     target: str
     process: asyncio.subprocess.Process
+    # Part of the job's identity: a plain reset never joins a running reset of everything
+    flags: tuple[str, ...] = ()
     started: float = field(default_factory=time.monotonic)
     reported: bool = False
 
@@ -110,7 +112,7 @@ async def start(action: str, target: Path, *flags: str) -> Job:
                 stderr=asyncio.subprocess.STDOUT,
                 env={**os.environ, **_JOB_ENV},
             )
-        _current = Job(action, str(target), process)
+        _current = Job(action, str(target), process, flags)
         return _current
 
 
