@@ -11,13 +11,15 @@ import os
 import shutil
 import sys
 from datetime import UTC, datetime
+from importlib import import_module
 from pathlib import Path
-from typing import Annotated
+from typing import Annotated, Any
 
 from mcp.server.mcpserver import Context, MCPServer
+from mcp.server.mcpserver.exceptions import ToolError
 from mcp.server.transport_security import TransportSecuritySettings
-from mcp.types import ToolAnnotations
-from pydantic import AfterValidator, Field
+from mcp.types import CallToolResult, InputRequiredResult, ToolAnnotations
+from pydantic import AfterValidator, Field, ValidationError
 from starlette.requests import Request
 from starlette.responses import PlainTextResponse
 
@@ -138,10 +140,26 @@ def _audited(ctx: Context, tool: str):
         _record(ctx, tool, line["brain"], line["outcome"])
 
 
+class AuditedServer(MCPServer):
+    """An MCPServer that also logs a digest or reset refused before its body runs."""
+
+    async def call_tool(
+        self, name: str, arguments: dict[str, Any], context: Context | None = None
+    ) -> CallToolResult | InputRequiredResult:
+        try:
+            return await super().call_tool(name, arguments, context)
+        except ToolError as error:
+            # mcp 2.0.0 Tool.run raises a bad argument from its ValidationError; an error inside
+            # the body comes from _masked's RuntimeError, which _audited has already logged
+            if name in ("digest", "reset") and isinstance(error.__cause__, ValidationError):
+                _record(context, name, "", "refused")
+            raise
+
+
 async def _run(action: str, target, wait_seconds: int, *flags: str) -> tuple[str, str]:
     """Start a job, or keep waiting on the same one: (outcome, reply)."""
     job = jobs.current()
-    same = job is not None and (job.action, job.target) == (action, str(target))
+    same = job is not None and (job.action, job.target, job.flags) == (action, str(target), flags)
     if job and job.running and not same:
         return (
             "busy",
@@ -177,7 +195,8 @@ def _child_brains(root: Path) -> str:
     for child in config.children(root):
         with contextlib.suppress(ValueError):
             names.append(config.namespace(child))
-    return ", ".join(names) or "none"
+    # A child whose .pmb repeats another child's brain is that brain again, named once
+    return ", ".join(dict.fromkeys(names)) or "none"
 
 
 def _job_line() -> str:
@@ -189,7 +208,7 @@ def _job_line() -> str:
 
 def build() -> MCPServer:
     """The six tools and the healthcheck route, with every argument bounded."""
-    server = MCPServer(name="plugmybrain", instructions=INSTRUCTIONS)
+    server = AuditedServer(name="plugmybrain", instructions=INSTRUCTIONS)
 
     @server.custom_route("/health", methods=["GET"])
     async def health(request: Request) -> PlainTextResponse:
@@ -300,12 +319,13 @@ def build() -> MCPServer:
                 return str(error)
             expected = audit["brain"]
             if confirm.strip().lower() != expected:
+                scope = ""
+                if expected.startswith("root:"):
+                    # A disk walk, so off the event loop
+                    children = await asyncio.to_thread(_child_brains, target)
+                    scope = f" This root resets each child brain: {children}."
+                # Only after the walk, so an error in it is logged as one
                 audit["outcome"] = "not confirmed"
-                scope = (
-                    f" This root resets each child brain: {_child_brains(target)}."
-                    if expected.startswith("root:")
-                    else ""
-                )
                 return (
                     f"Nothing was reset.{scope} Ask the user, then call again with "
                     f"confirm={expected!r}."
@@ -353,6 +373,20 @@ def build() -> MCPServer:
     return server
 
 
+async def _forget_searches() -> None:
+    """Delete the search history Cognee kept before NFR-SEC-24 switched it off."""
+    import asyncpg
+
+    connection = await asyncpg.connect(**config.db_connect_kwargs())
+    try:
+        for statement in ("DELETE FROM results", "DELETE FROM queries"):
+            # Absent until cognee first creates its schema: then there is nothing to forget
+            with contextlib.suppress(asyncpg.exceptions.UndefinedTableError):
+                await connection.execute(statement)
+    finally:
+        await connection.close()
+
+
 def main() -> None:
     """Serve /mcp to loopback callers only, with Cognee loaded before the first call."""
     # First, so not even a start-up failure prints a secret into the container log
@@ -362,8 +396,24 @@ def main() -> None:
     _audit.addHandler(logging.StreamHandler(sys.stdout))
     _audit.setLevel(logging.INFO)
     _audit.propagate = False
+    # Before the server accepts a call, so no query kept before the switch outlives a restart
+    asyncio.run(_forget_searches())
     # Here rather than in the first recall, which otherwise waits seconds for it
     import cognee  # noqa: F401
+    from cognee.infrastructure.databases.cache.config import get_cache_config
+
+    # Fail closed: a .env read past configure() must not switch NFR-SEC-24 back on.
+    # log_query and log_result are re-exported as functions, so by module path
+    history = any(
+        import_module(f"cognee.modules.search.operations.{name}")._LOG_ENABLED
+        for name in ("log_query", "log_result")
+    )
+    cache = get_cache_config()
+    if history or cache.caching or cache.auto_feedback:
+        raise SystemExit(
+            "COGNEE_LOG_SEARCH_HISTORY, CACHING or AUTO_FEEDBACK is on after cognee loaded, and "
+            "NFR-SEC-24 needs all three off. Remove it from every .env this process can see."
+        )
 
     build().run(
         transport="streamable-http",

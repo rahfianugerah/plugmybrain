@@ -323,7 +323,7 @@ def main() -> int:
     """Create `.env` on the first run; wire the agents and install the commands on every other."""
     if create_env(ENV, ENV_EXAMPLE):
         print("created:   .env, with a random DB_PASSWORD that is never shown")
-        print("\nSet PMB_WORKSPACE and the embedding in .env, then run this again to wire agents.")
+        print("\nSet PMB_WORKSPACE in .env, then run this again to wire agents.")
         return 0
     report = setup()
     for line in report.wired:

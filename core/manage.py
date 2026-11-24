@@ -2,9 +2,11 @@
 # The markdown on disk is the memory; the database is an index rebuilt from it.
 from __future__ import annotations
 
+import asyncio
+import hashlib
 import shutil
 from dataclasses import dataclass, field
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from uuid import UUID
 
 from core import config, retrieve
@@ -26,6 +28,8 @@ class Status:
     target: Path
     name: str
     markdown: int
+    # Distinct contents: a digest stores byte-identical files once
+    distinct: int
     skipped: int
     human_notes: int
     generated_notes: int
@@ -128,14 +132,20 @@ async def remove(name: str, keep: frozenset[str] = frozenset()) -> int:
     # uuid.UUID, not asyncpg's own type, which cognee compares against its rows
     for row in stale:
         await cognee.datasets.delete_data(
-            dataset_id=UUID(str(row["dataset_id"])), data_id=UUID(str(row["data_id"]))
+            dataset_id=UUID(str(row["dataset_id"])),
+            data_id=UUID(str(row["data_id"])),
+            # A reset keeps nothing, so its brain leaves `brains`; a digest keeps its dataset
+            delete_dataset_if_empty=not keep,
         )
     return len(stale)
 
 
-def _on_disk(target: Path) -> tuple[int, int, int, int]:
-    """(markdown, skipped, human notes, generated notes), counted from the files."""
+def _on_disk(target: Path) -> tuple[int, int, int, int, int]:
+    """(markdown, distinct contents, skipped, human notes, generated notes), from the files."""
     included, skipped = config.collect_documents(target)
+    # ponytail: hashes every markdown file on each status, by the sha256 ingest keys a document
+    # by; slow on a very large vault, so store the digest's hashes if that bites
+    distinct = len({hashlib.sha256(path.read_bytes()).hexdigest() for path in included})
     human = target / config.HUMAN
     name = config.namespace(target)
     written = sum(
@@ -145,6 +155,7 @@ def _on_disk(target: Path) -> tuple[int, int, int, int]:
     )
     return (
         len(included),
+        distinct,
         len(skipped),
         len(list(human.rglob("*.md"))) if human.is_dir() else 0,
         written,
@@ -158,7 +169,9 @@ async def status(target: Path, scan: bool = True) -> Status:
     target = target.resolve()
     # Without a scan only the database is shown, so a folder whose name is refused still works
     name = config.namespace(target) if scan else ""
-    markdown, skipped, human, generated = _on_disk(target) if scan else (0, 0, 0, 0)
+    # A disk walk, so off the event loop
+    on_disk = await asyncio.to_thread(_on_disk, target) if scan else (0, 0, 0, 0, 0)
+    markdown, distinct, skipped, human, generated = on_disk
 
     connection = await _connect()
     try:
@@ -186,6 +199,8 @@ async def status(target: Path, scan: bool = True) -> Status:
                 chunks += await connection.fetchval(f'SELECT count(*) FROM "{table}"')
     finally:
         await connection.close()
+    # The path each document of this brain is labelled with, as `recall` names it
+    paths = (await retrieve.members([name])).values() if name else []
 
     datasets = [
         DatasetRow(r["name"], r["documents"], str(r["created"])[:19] if r["created"] else "")
@@ -195,10 +210,14 @@ async def status(target: Path, scan: bool = True) -> Status:
         target=target,
         name=name,
         markdown=markdown,
+        distinct=distinct,
         skipped=skipped,
         human_notes=human,
         generated_notes=generated,
-        ingested=next((d.documents for d in datasets if d.name == name), 0),
+        # Notes only: a code card is labelled by its source path, never by a markdown suffix
+        ingested=sum(
+            PurePosixPath(path).suffix.lower() in config.DOCUMENT_SUFFIXES for path in paths
+        ),
         datasets=datasets,
         chunks=chunks,
         database=database,
@@ -224,7 +243,7 @@ def _folder_lines(status: Status) -> list[str]:
 
 def _gap(status: Status) -> str:
     """What a digest of the folder would change, or nothing when the counts agree."""
-    difference = status.markdown - status.ingested
+    difference = status.distinct - status.ingested
     if difference > 0:
         return f"{difference} not digested"
     if difference < 0:
@@ -241,7 +260,7 @@ def _child_line(status: Status) -> str:
 def _database_lines(status: Status, highlight: set[str]) -> list[str]:
     lines = [
         f"database:  {status.database} ({status.size}), {status.chunks} chunk(s) embedded",
-        f"embedding: {config.embedding_signature()}",
+        f"embedding: {config.embedding_signature()}{'' if config.is_local() else ', not local'}",
     ]
     if not status.datasets:
         return [*lines, "           empty. Nothing has been digested yet."]
@@ -262,7 +281,8 @@ async def describe(target: Path | None) -> str:
     if config.role_of(target) == "root":
         lines = [f"root:      {target}", ""]
         names = set()
-        for path in config.children(target):
+        # A disk walk, so off the event loop
+        for path in await asyncio.to_thread(config.children, target):
             try:
                 child = await status(path)
             except ValueError as error:
