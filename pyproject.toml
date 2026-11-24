@@ -8,8 +8,19 @@ requires-python = ">=3.13"
 [project.scripts]
 pmb = "core.cli:main"
 
+# The test and audit tools CI installs, never the image. Runtime pins are in requirements.txt
+[project.optional-dependencies]
+dev = [
+    "bandit==1.9.4",
+    "pip-audit==2.10.1",
+    "pytest==9.1.1",
+    "PyYAML==6.0.3",
+    "ruff==0.16.2",
+    "testcontainers==4.15.0",
+]
+
 [build-system]
-requires = ["setuptools>=77"]
+requires = ["setuptools==83.0.0"]
 build-backend = "setuptools.build_meta"
 
 [tool.setuptools.packages.find]

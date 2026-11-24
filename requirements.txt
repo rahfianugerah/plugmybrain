@@ -1,13 +1,13 @@
-# The image's dependencies. Mirrors the pip block in environment.yml.
+# The image's dependencies, each pinned exactly. Mirrors the pip block in environment.yml.
 
 # postgres-binary: the plain extra builds psycopg2 from source, which the slim image cannot
 cognee[postgres-binary]==1.4.2
 
-# 2.x: server.py imports MCPServer from mcp.server.mcpserver
-mcp>=2.0.0,<3.0.0
+# Exact: server.py builds on MCPServer from mcp.server.mcpserver, which moves between releases
+mcp==2.0.0
 
 # The code map, built by tree-sitter inside the server
 graphifyy==0.9.38
 
-asyncpg
-python-dotenv
+asyncpg==0.31.0
+python-dotenv==1.2.2
