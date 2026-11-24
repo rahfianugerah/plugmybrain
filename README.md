@@ -6,7 +6,8 @@
 ![MCP](https://img.shields.io/badge/MCP-2.0-000000?logo=modelcontextprotocol&logoColor=white)
 ![Cognee](https://img.shields.io/badge/Cognee-1.4.2-0F766E)
 ![Graphify](https://img.shields.io/badge/Graphify-0.9.38-B45309)
-![Obsidian](https://img.shields.io/badge/Obsidian-Required-7C3AED?logo=obsidian&logoColor=white)
+![Ollama](https://img.shields.io/badge/Ollama-0.40.17-000000?logo=ollama&logoColor=white)
+![Obsidian](https://img.shields.io/badge/Obsidian-Optional-7C3AED?logo=obsidian&logoColor=white)
 ![Status](https://img.shields.io/badge/Status-Active-2EA043)
 
 A plug-and-play memory for coding agents, served entirely over MCP. Point it at a folder of markdown and that folder becomes a brain the agent searches, plus a code map it reads instead of grepping the tree. **Everything runs from `/pmb-*` slash commands, and there is no chat model anywhere in it**: the agent asking the question already has one.
@@ -19,7 +20,7 @@ It exists because an agent with no memory relearns the same context every sessio
 2. [Usage](#usage)
 3. [How It Works](#how-it-works)
 4. [Why It Holds Up](#why-it-holds-up)
-5. [Embeddings Come From an API or From Ollama](#embeddings-come-from-an-api-or-from-ollama)
+5. [Embeddings Come From Ollama or an API](#embeddings-come-from-ollama-or-an-api)
 6. [Configuration](#configuration)
 7. [Data](#data)
 8. [Postgres Can Live on a VM](#postgres-can-live-on-a-vm)
@@ -32,7 +33,7 @@ It exists because an agent with no memory relearns the same context every sessio
 
 Five steps, once per machine. After step 3 nothing is typed into a terminal again: every operation is a slash command.
 
-**1. Prerequisites.** Docker Desktop, Obsidian, Claude Code, Codex or opencode, and any Python from 3.10 for the one-time wiring. For embeddings, either an API key (Voyage by default) or [Ollama](https://ollama.com) installed on this machine.
+**1. Prerequisites.** Docker Desktop, or Docker Engine with Compose v2 on Linux, then Claude Code, Codex or opencode, and any Python from 3.10 for the one-time wiring. Nothing else: the embedding model runs inside the stack, with no API key and no account. Obsidian is optional, for browsing the generated notes.
 
 **2. Configuration.** Clone the checkout and let setup create `.env`. On its first run it writes `.env` from `.env.example` with a random `DB_PASSWORD`, which it never shows, and stops.
 
@@ -42,7 +43,7 @@ cd plugmybrain
 python -m core.bootstrap
 ```
 
-Then set two things in `.env` by hand: `PMB_WORKSPACE`, and one of the two embedding blocks, an API or Ollama. Names and their meaning are in [Configuration](#configuration).
+Then set one thing in `.env` by hand: `PMB_WORKSPACE`. The embedding needs nothing, because `.env` starts on the stack's own Ollama service. To embed through Voyage or another API instead, see [Embeddings](#embeddings-come-from-ollama-or-an-api). Every name and its meaning is in [Configuration](#configuration).
 
 **Keep the generated `DB_PASSWORD`, and never delete `.env` once the stack has run.** Postgres takes the password once, when it first creates its volume, and keeps it. A new value, or a new `.env` with a new random one, fails every connection with `password authentication failed for user`.
 
@@ -54,12 +55,16 @@ Then set two things in `.env` by hand: `PMB_WORKSPACE`, and one of the two embed
 /pmb-setup
 ```
 
-The agent runs `python -m core.bootstrap` again, which now registers the server with Claude Code, Codex and opencode and installs the `/pmb-*` commands into all three. From `.env` it reads `MCP_PUBLISH_PORT` and nothing else. No PlugMyBrain tool goes on an auto-approve list, and Codex and opencode are set to ask before `digest` and `reset`. The agent then pulls the Ollama model if you chose one, and builds and starts the stack. The same thing without Claude Code is two commands:
+The agent runs `python -m core.bootstrap` again, which now registers the server with Claude Code, Codex and opencode and installs the `/pmb-*` commands into all three. From `.env` it reads `MCP_PUBLISH_PORT` and nothing else. No PlugMyBrain tool goes on an auto-approve list, and Codex and opencode are set to ask before `digest` and `reset`. The agent then builds and starts the stack, and waits until `postgres`, `ollama` and `mcp` are healthy. The same thing without Claude Code is two commands:
 
 ```bash
 docker compose up -d --build
 python -m core.bootstrap
 ```
+
+**The first start downloads the local model, once.** The `ollama/ollama` image is about 3.4 GB on amd64 and 2.9 GB on arm64, and the service then pulls the `bge-m3:567m` model, about 1.2 GB, into the `pmb-ollama` volume. `ollama` reports healthy only once the model is held, which can take several minutes; `docker compose logs ollama` shows the pull. Later starts download nothing for it.
+
+**Wait for `ollama` to be healthy before the first `/pmb-digest`.** The server does not wait for it, so that a stack embedding through an API never pulls Ollama at all.
 
 **Run compose from this checkout, and never name the file with `-f`.** Compose only reads `compose.override.yaml` when it finds the file itself, so `-f compose.yaml` drops the override and recreates Postgres on port 5432, which a development machine usually already owns.
 
@@ -71,10 +76,13 @@ python -m core.bootstrap
 
 ```text
 /pmb-init brain
-/pmb-digest
 ```
 
-Then open the vault in Obsidian (`PMB_DOCS`, the sibling `docs` checkout by default). The code map sits under `graph/code/<brain>/`, next to the notes a person wrote.
+`/pmb-init` ends with the first digest. After a change to the folder, `/pmb-digest` digests it again.
+
+**On a CPU, the default local embedding digests about 1.6 chunks a second.** A repository of about 1,090 chunks takes about 11 minutes. The digest runs as a background job: the command returns within 45 seconds with a still-running notice, `/pmb-digest` on the same folder keeps waiting on that job, and `/pmb-status` shows it until it ends.
+
+Generated notes go into the vault: `graph/_vault/` in this checkout, which is gitignored, unless `PMB_DOCS` names another folder, such as your own Obsidian vault. The code map report sits under `graph/code/<brain>/` inside it, and Obsidian, pointed at that vault, shows it beside the notes a person wrote.
 
 ## Usage
 
@@ -83,10 +91,10 @@ Type `/pmb` in the agent and the commands complete. Each one is a markdown promp
 | Command | Does |
 | :- | :- |
 | `/pmb-setup` | Once per machine, from this checkout: starts the stack, wires the three agents, installs the commands |
-| `/pmb-init root\|brain [folder]` | Writes the folder's one-word `.pmb` role, and scaffolds `memory/` for a brain |
-| `/pmb-digest [folder]` | Chunks and embeds the folder's markdown into the memory named after it, and maps its code |
+| `/pmb-init root\|brain [folder]` | Writes the folder's one-word `.pmb` role, scaffolds `memory/` for a brain, then digests the folder. With an embedding API it asks first, naming the provider |
+| `/pmb-digest [folder]` | Chunks and embeds the folder's markdown into the memory named after it, maps its code, and stores one code card per source file beside the notes |
 | `/pmb-status [folder]` | Markdown on disk against what was digested, every memory in the database, the embedding model, and the running job |
-| `/pmb-recall <question>` | Answers only from the memory, with the source file for every claim |
+| `/pmb-recall <question>` | Answers only from the memory, notes and code cards alike, with the source file for every claim |
 | `/pmb-code [question]` | Asks the Graphify code map where something lives; with no question, the codebase's hubs |
 | `/pmb-map [brain]` | Switches which memory this session reads from |
 | `/pmb-memory-digest` | Writes what the session learned as one note in `memory/`, then digests it |
@@ -99,7 +107,7 @@ The commands are thin. The work is six MCP tools, which any MCP client can call 
 
 | Tool | Writes | Does |
 | :- | :- | :- |
-| `recall(query, brain, top_k)` | Nothing | Passages from one brain, or several comma-separated, each with the file it came from |
+| `recall(query, brain, top_k)` | Nothing | Passages from one brain, or several comma-separated, each labelled `(note)` or `(code)` with the file it came from |
 | `brains()` | Nothing | Every memory and its document count |
 | `status(folder)` | Nothing | What `/pmb-status` shows |
 | `code_map(brain, question)` | Nothing | Graphify's answer from the folder's code map |
@@ -107,6 +115,8 @@ The commands are thin. The work is six MCP tools, which any MCP client can call 
 | `reset(folder, confirm, everything)` | The index and the vault | Deletes a memory; `confirm` must repeat the brain name, or `root:<name>` for a root |
 
 **A long digest is waited on, not timed out.** `digest` returns within 45 seconds, under Codex's default tool timeout. If the job is still running it says so, and calling `digest` again with the same folder keeps waiting on the same job instead of starting another.
+
+The report counts the markdown digested and, on its `code:` line, the code cards, one per source file. Its `skipped:` line names every file the exclusion list kept out of both the memory and the code map. A folder holding neither markdown nor source is refused with `no markdown or source under ..., so there is nothing to remember`.
 
 ## How It Works
 
@@ -121,17 +131,18 @@ flowchart LR
   W[("PMB_WORKSPACE, read-only")] --> J
   C --> P[("Postgres 18 with pgvector")]
   R --> P
+  GX -->|code cards| C
   GX --> V[("Obsidian vault: graph/code/brain")]
-  E["Embedding: an API or Ollama"] --- C
+  E["Embedding: the ollama service or an API"] --- C
 ```
 
-One Docker stack runs two containers: Postgres, and the MCP server. The server is the only process an agent talks to, and it does everything: it answers searches from Postgres, runs digests as a background subprocess, and queries the code map.
+One Docker stack runs three services: Postgres, the `ollama` embedding service, and the MCP server, after a one-shot `folders` step that makes the server's two writable folders its own on Linux. The server is the only process an agent talks to, and it does everything: it answers searches from Postgres, runs digests as a background subprocess, and queries the code map.
 
 **The folder is the unit, and its name is the memory unless its `.pmb` names one.** `docs/` becomes the memory `docs`. A `.pmb` holding `brain my-notes`, or the bare name `my-notes`, makes it the memory `my-notes`, so two folders called `docs` can be two memories. A brain name is lowercase letters, digits, `_` and `-`, at most 64 characters, starting with a letter or a digit, so a folder whose own name has a dot or a space needs a name in its `.pmb`. A folder whose name another folder already holds is refused, naming the folder that holds it. A `.pmb` holding `root` makes every child its own memory, digested in three groups: brains named by their own folder, then other children named by their folder, then children named by their `.pmb`, so the vault, whose `.pmb` holds only `brain`, goes first. One database holds every memory, and `brain` on each call chooses which one answers.
 
 ### What Cognee Does Here
 
-Cognee is the ingestion and retrieval engine. On a digest it reads each markdown file, classifies it, splits it into chunks of at most 350 tokens, embeds every chunk, and stores the text, the vectors and the document links in Postgres, which holds the relational, vector and graph stores at once. On `recall` it embeds the question and returns the nearest chunks.
+Cognee is the ingestion and retrieval engine. On a digest it reads each markdown file and each code card, classifies it, splits it into chunks of at most 350 tokens, embeds every chunk, and stores the text, the vectors and the document links in Postgres, which holds the relational, vector and graph stores at once. On `recall` it embeds the question and returns the nearest chunks.
 
 PlugMyBrain runs three of Cognee's five default pipeline steps. The step it removes, `extract_graph_and_summarize`, is the only one that calls a chat model, and it was the whole bill: structured JSON per chunk, roughly $9 for a 3.6MB corpus. Without it Cognee is a chunker, an embedder and a store, which is all retrieval needs.
 
@@ -146,7 +157,9 @@ Graphify builds the code map. On every digest it parses the folder's source with
 
 `code_map` queries that graph. A question returns the code that answers it and how it connects; no question returns the most connected nodes, the hubs that explain an unfamiliar codebase fastest. An agent reads that instead of walking the tree, so finding where something lives costs no model tokens and no grep output.
 
-**Cognee answers "what do we know about X". Graphify answers "where in the code is X".** Markdown goes to Cognee and source goes to Graphify, so source code is never sent to an embedding API.
+**A digest also turns the graph into one code card per source file**, stored in the same brain as the notes, so one `recall` answers from both. A card holds the file's path relative to the folder, the names and kinds of its symbols, their line numbers, and what each calls, is used by and imports. **It never holds a line of the source.** The exclusion list that keeps a file out of the memory keeps it out of the code map too, in any letter case; the checkout's `.graphifyignore` matters only when Graphify is run by hand.
+
+**Cognee answers "what do we know about X". Graphify answers "where in the code is X".** Markdown and code cards go to Cognee, and source goes only to Graphify, so the source itself is never embedded. With an API for the embedding, a card's paths, names, lines and connections leave the machine, and `/pmb-init` asks before its first digest for that reason.
 
 ### The Markdown Is the Memory
 
@@ -165,21 +178,26 @@ The server mounts `PMB_WORKSPACE` read-only. It cannot change a project even by 
 - **One stack, many memories.** Every project on the machine lives in one database; switching is a word on the next call, not a restart.
 - **Obsidian as the window.** The notes a person wrote and the code maps a digest generated sit in one vault and one graph view.
 
-## Embeddings Come From an API or From Ollama
+## Embeddings Come From Ollama or an API
 
-The embedding model is the only model in PlugMyBrain. Pick one in `.env`:
+The embedding model is the only model in PlugMyBrain. `.env` starts on Ollama; an API is a choice made in `.env`:
 
-| | API | Ollama |
+| | Ollama, the default | API |
 | :- | :- | :- |
-| `EMBEDDING_PROVIDER` | `voyage`, or any LiteLLM embedding provider | `ollama` |
-| `EMBEDDING_MODEL` | `voyage/voyage-3.5` | `bge-m3`, after `ollama pull bge-m3` |
+| `EMBEDDING_PROVIDER` | `ollama` | `voyage`, or any LiteLLM embedding provider |
+| `EMBEDDING_MODEL` | `bge-m3:567m`, pulled by the stack's `ollama` service | `voyage/voyage-3.5` |
 | `EMBEDDING_DIMENSIONS` | `1024` | `1024` |
-| `EMBEDDING_API_KEY` | Required | Not used |
-| `EMBEDDING_ENDPOINT` | Only for an Atlas-issued Voyage key | `http://host.docker.internal:11434/api/embed`, the default |
-| Text leaves the machine | Yes, every chunk | No |
-| Cost | Per token; the Voyage free tier covers a personal corpus | None |
+| `EMBEDDING_API_KEY` | Not used | Required |
+| `EMBEDDING_ENDPOINT` | Unset, for the stack's service; set only for an Ollama installed on the host | Only for an Atlas-issued Voyage key |
+| Start the stack with | `docker compose up -d --build` | `docker compose up -d --build mcp`, which never pulls Ollama |
+| Text leaves the machine | No | Yes, every chunk |
+| Cost | None | Per token; the Voyage free tier covers a personal corpus |
 
-Ollama runs on the host and the server reaches it through `host.docker.internal`, which compose maps on Linux as well as on Docker Desktop. `bge-m3` is the suggested local model: 1024 dimensions, multilingual, and an 8,192-token context.
+The `ollama` service publishes no port: only the server reaches it, over the compose network. It pulls `bge-m3:567m` by that exact tag: 1024 dimensions, multilingual, and an 8,192-token context. Another Ollama model needs `docker compose exec ollama ollama pull <model>` before `.env` names it.
+
+**To stay on Voyage, or move to it, set the Voyage lines and start only the server.** In `.env`, replace the three Ollama lines with the Voyage block `.env.example` shows, with your key in `EMBEDDING_API_KEY`, then run `docker compose up -d --build mcp`. A `.env` that already names Voyage needs no change. A plain `docker compose up -d` would also start the `ollama` service and download it.
+
+**An earlier checkout embedding with Ollama on the host names that endpoint, or moves to the service.** With `EMBEDDING_ENDPOINT` unset, the server now reaches the stack's `ollama` service rather than the host, and an untagged `EMBEDDING_MODEL=bge-m3` means `bge-m3:latest`, which the service does not hold. Either keep the host's Ollama with `EMBEDDING_ENDPOINT=http://host.docker.internal:11434/api/embed`, or set `EMBEDDING_MODEL=bge-m3:567m` and rebuild the memory, as below.
 
 **Changing the model means re-embedding everything.** Vectors from two models rank each other wrong without any error, so the server records which model built the database and refuses a digest or a search with another one. To switch, run `/pmb-reset all`, change `.env`, restart the stack, and `/pmb-digest` again.
 
@@ -191,16 +209,16 @@ Every variable the project reads. Names only; the values live in `.env`, which i
 
 | Variable | Required | Description |
 | :- | :- | :- |
-| `PMB_WORKSPACE` | Yes | Absolute path of the folder holding every project to remember. Mounted read-only |
+| `PMB_WORKSPACE` | Yes | Absolute path of the folder holding every project to remember. Mounted read-only. The only value set by hand |
 | `DB_PASSWORD` | Yes | Postgres password: 16 characters or more, letters, digits, `_` and `-` only. Setup generates one, and Postgres keeps the first one its volume was created with |
 | `DB_NAME` `DB_USERNAME` | Yes | Postgres database and user. `plugmybrain` by default |
 | `DB_HOST` `DB_PORT` | No | Postgres as the host sees it, for the development CLI. Compose sets the server's own |
-| `EMBEDDING_PROVIDER` `EMBEDDING_MODEL` | Yes | The embedding model. See [Embeddings](#embeddings-come-from-an-api-or-from-ollama) |
+| `EMBEDDING_PROVIDER` `EMBEDDING_MODEL` | Yes | The embedding model, `ollama` and `bge-m3:567m` as `.env.example` sets them. See [Embeddings](#embeddings-come-from-ollama-or-an-api) |
 | `EMBEDDING_DIMENSIONS` | Yes | `1024`. Above 2000 the server refuses to start |
 | `EMBEDDING_API_KEY` | For an API | The embedding provider's key |
-| `EMBEDDING_ENDPOINT` | No | An Atlas-issued Voyage key, or a non-default Ollama address |
+| `EMBEDDING_ENDPOINT` | No | An Atlas-issued Voyage key, or an Ollama installed on the host. Unset, Ollama is the stack's `ollama` service |
 | `EMBEDDING_RATE_LIMIT_*` `EMBEDDING_BATCH_SIZE` | No | Throttling, for the Voyage free tier without a payment method |
-| `PMB_DOCS` | No | The Obsidian vault generated notes go into. Defaults to the sibling `docs` checkout |
+| `PMB_DOCS` | No | The vault generated notes go into, such as an Obsidian vault. Defaults to `graph/_vault` in this checkout. A checkout that relied on the earlier default, a `docs` folder beside it, sets this to that folder's absolute path |
 | `MCP_PUBLISH_PORT` | No | Host port for the MCP server. Default `9000` |
 | `DB_PUBLISH_PORT` | No | Host port for Postgres. `15432` on a laptop through `compose.override.yaml` |
 | `PMB_DB_HOST` `PMB_DB_PORT` | No | Postgres somewhere else, such as a VM through the tunnel |
@@ -224,7 +242,9 @@ Every variable the project reads. Names only; the values live in `.env`, which i
 | Folder role | `<folder>/.pmb` | Committed, so a clone on another machine knows the layout |
 | Chunks and vectors | Docker volume `pmb-pgdata` | Rebuilt by a digest |
 | Cognee system state | Docker volume `pmb-cognee` | Rebuilt by a digest |
+| The local embedding model | Docker volume `pmb-ollama` | Pulled by the `ollama` service on its first start. A reset never touches it |
 | Code map, raw | `graph/<brain>/` in this checkout | Gitignored. Rebuilt by a digest |
+| The vault | `graph/_vault/` in this checkout, or `PMB_DOCS` | Gitignored here, under `graph/`. A reset never deletes it |
 | Code map report | `<vault>/graph/code/<brain>/` | Gitignored in the vault. Rebuilt by a digest, deleted by a reset |
 | `.env` | This checkout | Gitignored. Holds the keys |
 
@@ -248,11 +268,13 @@ $env:PMB_VM="plugmybrain"; $env:PMB_ZONE="asia-southeast1-a"; $env:PMB_PROJECT="
 .\scripts\tunnel.ps1
 ```
 
-Then set `PMB_DB_HOST=host.docker.internal` and `PMB_DB_PORT=25432` in `.env`, and start only the server:
+Then set `PMB_DB_HOST=host.docker.internal` and `PMB_DB_PORT=25432` in `.env`, and start the server, its `folders` step and the local embedding, without Postgres:
 
 ```bash
-docker compose up -d --no-deps mcp
+docker compose up -d --no-deps folders ollama mcp
 ```
+
+With an API for the embedding, leave out `ollama`.
 
 `scripts/backup.sh` runs a nightly `pg_dump` to a GCS bucket from cron on the VM and exits non-zero on an empty dump or a nearly full disk. **Restore once into a scratch database before trusting it.** The markdown remains the real backup: the whole database comes back from a digest.
 
@@ -263,6 +285,7 @@ core/
   server.py      # the MCP server: six tools, and the only thing an agent talks to
   jobs.py        # one background digest or reset at a time, as a subprocess
   ingest.py      # Cognee add, chunk and embed, then the vector index
+  codecards.py   # one code card per source file, from Graphify's graph
   retrieve.py    # search scoped to a brain by document id
   manage.py      # status, reset, and the embedding model guard
   config.py      # paths, folder roles, workspace mapping, the exclusion list, startup checks
@@ -270,7 +293,8 @@ core/
   bootstrap.py   # once per machine: creates .env, wires Claude Code, Codex and opencode, installs the commands
 commands/        # the /pmb-* slash commands, installed into Claude Code, Codex and opencode
 .claude/commands/pmb-setup.md   # /pmb-setup, available inside this checkout
-compose.yaml     # postgres and the mcp server
+compose.yaml     # postgres, the ollama embedding service, and the mcp server
+.github/workflows/ci.yml   # the checks every push and pull request runs
 scripts/         # provision-vm.sh, tunnel.ps1, backup.sh, init-pgvector.sql
 test/
 docs/PRD.md      # what this is for, and what it deliberately is not
@@ -278,16 +302,20 @@ docs/PRD.md      # what this is for, and what it deliberately is not
 
 ## Development
 
-Conda, an environment named `env`, Python 3.13. The image does not need it; it is for tests and the linter.
+Conda, an environment named `env`, Python 3.13. The image does not need it; it is for tests, the linter and the audits. The `dev` extra adds the exact test and audit tools CI uses.
 
 ```bash
 conda env update -f environment.yml
 conda activate env
-pip install -e .
+pip install -e ".[dev]"
+ruff format --check .
 ruff check .
-ruff format .
 pytest
 ```
+
+**`pytest` needs Docker running, and nothing else.** The suite starts its own PostgreSQL with pgvector through testcontainers and embeds with a stub, so it needs no key, no `.env` and no running stack.
+
+CI runs these on every push and pull request, together with `gitleaks`, `bandit` and `pip-audit`. [CONTRIBUTING.md](CONTRIBUTING.md#code-style-and-tests) shows how to run every one of them locally.
 
 **A change to the server's Python is live after a restart, with no image rebuild.** Name all three compose files in `COMPOSE_FILE` in `.env`, with `;` between them on Windows and `:` elsewhere:
 
@@ -313,7 +341,7 @@ The branches follow a promotion path, `dev` to `staging` to `main`. See [CONTRIB
 
 ## Known Limitations
 
-- **Only markdown is digested.** PDF, docx and csv are not read. Convert them first.
+- **Only markdown is digested as text.** Source enters the memory only as code cards, and PDF, docx and csv are not read at all. Convert them first.
 - **There is no entity graph.** `recall` matches text within documents. A question answered only by traversing between documents is not answered; Graphify covers that for code, and for prose it is the price of having no chat model.
 - **The server sees only `PMB_WORKSPACE`.** A folder elsewhere is refused. Widening it means editing `.env` and recreating the server, and everything inside it becomes readable by the container.
 - **A root with a long folder name cannot be reset as a root.** `confirm` is capped at 64 characters and a root's is `root:<name>`, so a root whose folder name runs past 59 characters is refused. Reset each child brain instead.
@@ -324,7 +352,7 @@ The branches follow a promotion path, `dev` to `staging` to `main`. See [CONTRIB
 - **The first corpus gets no vector index, on purpose.** Below 10,000 chunks exact search is faster than IVFFlat. `/pmb-digest` reports which index each table got and why.
 - **HNSW is opt-in and wants about 4 GiB to build.** On a 2 GiB machine the build is what gets killed. Set `PMB_INDEX=hnsw` only after resizing.
 - **Postgres-as-graph is a Cognee demo feature.** It is used so one database holds every store. If it proves unstable, `GRAPH_DATABASE_PROVIDER=kuzu` works locally with no other change.
-- **`host.docker.internal` reaches loopback ports only on Docker Desktop.** On Linux the remote-Postgres setup needs the tunnel bound to the Docker bridge instead.
+- **`host.docker.internal` reaches loopback ports only on Docker Desktop.** On Linux the remote-Postgres tunnel, and an Ollama installed on the host, must listen on the Docker bridge instead.
 - **No temporal layer.** Nothing here answers "what did I know in March". Git history does.
 
 ## License

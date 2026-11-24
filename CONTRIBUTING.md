@@ -29,27 +29,27 @@ PlugMyBrain is maintained by one person and open to contributions from anyone wh
    cd plugmybrain
    ```
 
-2. Create the environment:
+2. Create the environment. The `dev` extra adds the exact test and audit tools CI uses:
 
    ```bash
    conda env update -f environment.yml
    conda activate env
-   pip install -e .
+   pip install -e ".[dev]"
    ```
 
-3. Create `.env`. On its first run, setup writes it from `.env.example` with a random `DB_PASSWORD` it never shows, and stops. Then set `PMB_WORKSPACE` and the embedding in it by hand. **Never commit `.env`, and never delete it once the stack has run:** Postgres keeps the password its volume was created with.
+3. Create `.env`. On its first run, setup writes it from `.env.example` with a random `DB_PASSWORD` it never shows, and stops. Then set `PMB_WORKSPACE` in it by hand; the embedding already points at the stack's own Ollama service. **Never commit `.env`, and never delete it once the stack has run:** Postgres keeps the password its volume was created with.
 
    ```bash
    python -m core.bootstrap
    ```
 
-4. Run the tests to confirm the setup:
+4. Run the tests to confirm the setup. Docker must be running: the suite starts its own PostgreSQL through testcontainers and embeds with a stub, so it needs no key and no stack:
 
    ```bash
    pytest
    ```
 
-5. Start the real stack, then run setup again, which now points Claude Code, Codex and opencode at it:
+5. Start the real stack, then run setup again, which now points Claude Code, Codex and opencode at it. The first start downloads the Ollama image and model, as the README's Setup describes:
 
    ```bash
    docker compose up -d --build
@@ -100,7 +100,30 @@ Every commit follows Conventional Commits, in English:
 
 ## Code Style and Tests
 
-- `ruff check .` and `ruff format .`, both clean.
+CI runs six checks on every push and pull request, on Ubuntu 24.04 with Python 3.13.18 and no repository secret. A failure in any of them fails the run. Run the same checks before you push, in the activated environment:
+
+```bash
+ruff format --check .
+ruff check .
+bandit -c pyproject.toml -r core --severity-level high
+pip-audit --skip-editable --vulnerability-service osv
+pytest
+gitleaks git --redact .
+```
+
+| Check | Fails the run on |
+| :- | :- |
+| `ruff format --check` | A file `ruff format .` would change. Run `ruff format .` to fix it |
+| `ruff check` | Any lint finding |
+| `bandit` | A high-severity finding in `core/`. A skip goes in `[tool.bandit]` in `pyproject.toml`, with its reason |
+| `pip-audit` | A high or critical advisory, or one with no published severity, against a package in `requirements.txt`. An advisory is skipped only with its reason written beside it in `.github/workflows/ci.yml`. Locally it lists every finding, the transitive ones too |
+| `pytest` | Any failing test |
+| `gitleaks` | A secret in a commit. CI scans the commits a push or pull request adds, and the command above scans the whole history |
+
+For a quick run while you work, `pytest -m "not slow"` skips the slow integration tests and takes about 16 seconds on Windows and 9 on Linux. CI, and every check before a release, runs the whole suite.
+
+`gitleaks` is not a Python package. Install version 8.30.1 from its GitHub release; CI checks the archive against its published SHA-256 before running it.
+
 - A public function carries type hints.
 - A comment is a short label, one line by default and three at most.
 - A bug fix ships with the test that would have caught it.
