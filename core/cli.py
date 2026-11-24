@@ -4,14 +4,19 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import glob
 import os
 import shutil
 import subprocess
 import sys
 from collections.abc import Awaitable, Callable
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 from core import config, jobs
+
+if TYPE_CHECKING:
+    from core.ingest import IngestReport
 
 # Past this a Graphify step is hung, and a hung step holds the job lock until a restart.
 # ponytail: one fixed ceiling for every repository; a setting in config.py if one needs longer
@@ -74,25 +79,41 @@ def _graphify(exe: str, *args: str) -> str | None:
     return None
 
 
+def _any_case(pattern: str) -> str:
+    """A glob matching in any letter case, as the exclusion list does: `[kK][eE][yY][sS]/`."""
+    return "".join(f"[{c.lower()}{c.upper()}]" if c.isalpha() else c for c in pattern)
+
+
+def _excludes() -> list[str]:
+    """The one exclusion list as Graphify's `--exclude` flags, which win over any ignore file."""
+    # Graphify matches case-sensitively on Linux, where the server runs; the list never does
+    patterns = [*config.EXCLUDED_NAMES, *(f"{d}/" for d in sorted(config.EXCLUDED_DIRS))]
+    return [arg for pattern in patterns for arg in ("--exclude", _any_case(pattern))]
+
+
 def _why_empty(target: Path) -> str | None:
-    """Why Graphify mapped nothing: an unreadable folder, or source it skipped. None: no source."""
-    # Graphify's own list, so "source" means what it would have mapped
+    """Why Graphify mapped nothing: the first source it skipped, or an unreadable folder met
+    before any. None: no source."""
+    # Graphify's own list, so "source" means what it would have mapped. A JSON file maps to no
+    # node unless it is a known config file, so a vault's JSON template is not source
     from graphify.detect import CODE_EXTENSIONS
+
+    extensions = CODE_EXTENSIONS - {".json"}
 
     def fail(error: OSError) -> None:
         raise error
 
-    source = None
     try:
         for directory, subdirs, files in os.walk(target, onerror=fail):
             subdirs[:] = [d for d in subdirs if d.lower() not in config.EXCLUDED_DIRS]
-            code = (name for name in files if Path(name).suffix.lower() in CODE_EXTENSIONS)
-            source = source or next((Path(directory, name) for name in code), None)
+            for name in files:
+                # A file the exclusion list holds is kept from Graphify, so it is not source here
+                if Path(name).suffix.lower() in extensions and not config.is_excluded(Path(name)):
+                    source = Path(directory, name).relative_to(target)
+                    return f"{source} is source, and Graphify mapped none of it"
     except OSError as error:
         return str(error)
-    if source is None:
-        return None
-    return f"{source.relative_to(target)} is source, and Graphify mapped none of it"
+    return None
 
 
 def map_code(target: Path) -> str:
@@ -101,13 +122,33 @@ def map_code(target: Path) -> str:
     if exe is None:
         return "skipped, graphify is not installed here"
 
+    from core import codecards
+
     name = config.namespace(target)
     try:
         out_parent = config.graph_path(name)
         out_parent.mkdir(parents=True, exist_ok=True)
 
+        root = target.resolve()
+        # The list matches a link's own name; one whose target it holds goes by exact path.
+        # A leading / anchors it at the scan root, and keeps a ! or # name from being syntax
+        links = [
+            arg
+            for path in codecards.kept_out(root)
+            if path.is_symlink()
+            for arg in ("--exclude", "/" + glob.escape(path.relative_to(root).as_posix()))
+        ]
         # --code-only keeps it on local tree-sitter: no key, nothing uploaded
-        error = _graphify(exe, "extract", str(target), "--code-only", "--out", str(out_parent))
+        error = _graphify(
+            exe,
+            "extract",
+            str(target),
+            "--code-only",
+            "--out",
+            str(out_parent),
+            *_excludes(),
+            *links,
+        )
         if error and "graph is empty" in error:
             # Graphify says so for a folder with no source, one it could not read, and source
             # it skipped; only the first is no source
@@ -166,20 +207,40 @@ async def _each(folders: list[Path], step: Callable[[Path], Awaitable[None]]) ->
 
 
 async def digest_one(target: Path) -> None:
-    from core import ingest
+    """Digest one folder's markdown and the code cards of its code map into one brain."""
+    from core import codecards, ingest
 
+    target = target.resolve()
     name = config.namespace(target)
-    report = await ingest.ingest(target, dataset=name)
+    documents, skipped = config.collect_documents(target)
+    # A folder with neither markdown nor source is refused before the claim, so it never holds
+    # a brain name; a source-only folder whose map yields no card is refused after it, below
+    if not documents and _why_empty(target) is None:
+        raise SystemExit(f"no markdown or source under {target}, so there is nothing to remember.")
+    # Before Graphify writes, so a brain another folder holds keeps its own code map
+    await ingest.claim(target, name)
+    code_map = map_code(target)
+    # Cards from this digest's map only: a failed run leaves the last graph.json behind
+    built = code_map == str(config.generated_path("code", name, "GRAPH_REPORT.md"))
+    cards = codecards.cards(target, name) if built else {}
+    if not documents and not cards:
+        raise SystemExit(f"no markdown under {target}, and no code map to remember: {code_map}")
+    report = await ingest.ingest(target, name, documents, cards)
+    # One list governs both, so what it keeps from either is kept from both (NFR-SEC-03)
+    _print_report(target, report, sorted({*skipped, *codecards.kept_out(target)}), code_map)
 
+
+def _print_report(target: Path, report: IngestReport, skipped: list[Path], code_map: str) -> None:
     print(f"folder:   {target}")
-    print(f"memory:   {name}")
+    print(f"memory:   {report.dataset}")
     print(f"markdown: {report.ingested} file(s) digested")
-    print(f"removed:  {report.removed} file(s) edited or deleted since the last digest")
-    print(f"skipped:  {len(report.skipped)} file(s) by the exclusion list")
-    for path in report.skipped[:10]:
+    print(f"code:     {report.cards} code card(s) digested, one per source file")
+    print(f"removed:  {report.removed} note(s) or card(s) edited or deleted since the last digest")
+    print(f"skipped:  {len(skipped)} file(s) by the exclusion list, out of memory and code map")
+    for path in skipped[:10]:
         print(f"          {path}")
-    if len(report.skipped) > 10:
-        print(f"          ... and {len(report.skipped) - 10} more")
+    if len(skipped) > 10:
+        print(f"          ... and {len(skipped) - 10} more")
     for dup in report.duplicates:
         print(f"duplicate: {dup}, digested once")
     for created in report.indexes_created:
@@ -190,7 +251,7 @@ async def digest_one(target: Path) -> None:
         print(f"REBUILD:  {due}. Drop the index and digest again to resize it")
     for refused in report.indexes_refused:
         print(f"REFUSED:  {refused} did not match the identifier allowlist and was left unindexed")
-    print(f"code map: {map_code(target)}")
+    print(f"code map: {code_map}")
 
 
 async def reset(target: Path, everything: bool) -> None:

@@ -101,9 +101,17 @@ async def search(query: str, brain: str | list[str], top_k: int = 5) -> list[dic
     return kept
 
 
+def _kind(path: str) -> str:
+    # A code card's label is a source path, which never ends in a note's suffix
+    return "note" if path.lower().endswith(tuple(config.DOCUMENT_SUFFIXES)) else "code"
+
+
 def _reply(passages: list[dict], left_out: int) -> str:
     sources = dict.fromkeys(item["path"] for item in passages)
-    blocks = [f"--- {item['path']} (note)\n{(item.get('text') or '').strip()}" for item in passages]
+    blocks = [
+        f"--- {item['path']} ({_kind(item['path'])})\n{(item.get('text') or '').strip()}"
+        for item in passages
+    ]
     lines = [QUOTED, f"sources: {', '.join(sources)}", "", "\n\n".join(blocks)]
     if left_out:
         lines += [
