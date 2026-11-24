@@ -85,9 +85,9 @@ def test_the_counts_read_generated_notes_from_the_vault(tmp_path, monkeypatch):
     (vault / "GRAPH_REPORT.md").write_text("#", encoding="utf-8")
     monkeypatch.setattr(config, "DOCS", tmp_path / "vault")
 
-    markdown, skipped, human, generated = manage._on_disk(project)
+    markdown, distinct, skipped, human, generated = manage._on_disk(project)
 
-    assert (markdown, human, generated, skipped) == (2, 1, 1, 0)
+    assert (markdown, distinct, human, generated, skipped) == (2, 1, 1, 1, 0)
 
 
 def test_dimension_guard_matches_the_pgvector_index_ceiling():
@@ -174,7 +174,20 @@ def no_dotenv(tmp_path, monkeypatch):
         "EMBEDDING_DIMENSIONS": "1024",
     }.items():
         monkeypatch.setenv(key, value)
-    for key in ("EMBEDDING_API_KEY", "EMBEDDING_ENDPOINT", "CHUNK_SIZE"):
+    # configure() assigns the last seven into os.environ itself; delenv makes monkeypatch put
+    # back whatever was there before, so no case leaks them into the next
+    for key in (
+        "EMBEDDING_API_KEY",
+        "EMBEDDING_ENDPOINT",
+        "CHUNK_SIZE",
+        "PYTHON_DOTENV_DISABLED",
+        "COGNEE_LOG_SEARCH_HISTORY",
+        "AUTO_FEEDBACK",
+        "CACHING",
+        "LITELLM_LOCAL_MODEL_COST_MAP",
+        "EMBEDDING_BATCH_SIZE",
+        "EMBEDDING_MAX_CONCURRENT_DATA_POINTS",
+    ):
         monkeypatch.delenv(key, raising=False)
 
 
@@ -550,6 +563,7 @@ def test_status_reports_a_gone_file_in_words_not_as_a_negative_count(tmp_path):
         target=tmp_path,
         name="docs",
         markdown=3,
+        distinct=3,
         skipped=0,
         human_notes=0,
         generated_notes=0,
@@ -654,3 +668,338 @@ def test_pm_1_a_missing_setting_points_at_setup_not_at_copying_the_example(no_do
 def test_pm_2_the_example_ships_pmb_workspace_empty():
     lines = (config.REPO_ROOT / ".env.example").read_text(encoding="utf-8").splitlines()
     assert "PMB_WORKSPACE=" in lines
+
+
+# NFR-SEC-24 (D2 of 2026-11-23): no search history, no turn analysis and no session cache,
+# whatever any .env says. Round 1 of wave 2: cognee's own load_dotenv is switched off too
+
+SWITCHES = "COGNEE_LOG_SEARCH_HISTORY=true\nAUTO_FEEDBACK=true\nCACHING=true\n"
+
+
+def test_nfr_sec_24_a1_configure_turns_all_three_off_and_disables_dotenv(
+    no_dotenv, monkeypatch, tmp_path
+):
+    monkeypatch.setenv("EMBEDDING_PROVIDER", "ollama")
+    monkeypatch.setenv("EMBEDDING_MODEL", "bge-m3:567m")
+    monkeypatch.setenv("COGNEE_LOG_SEARCH_HISTORY", "true")
+    monkeypatch.setenv("AUTO_FEEDBACK", "1")
+    monkeypatch.setenv("CACHING", "true")
+    # A digest job inherits the flag from the server, and must still read its .env
+    monkeypatch.setenv("PYTHON_DOTENV_DISABLED", "1")
+    (tmp_path / ".env").write_text(SWITCHES + "QA_READ_MARKER=yes\n", encoding="utf-8")
+    monkeypatch.delenv("QA_READ_MARKER", raising=False)
+    config.configure()
+    environ = config.os.environ
+    assert (environ["COGNEE_LOG_SEARCH_HISTORY"], environ["AUTO_FEEDBACK"]) == ("false", "false")
+    assert environ["CACHING"] == "false"
+    assert environ["PYTHON_DOTENV_DISABLED"] == "1"
+    assert environ.pop("QA_READ_MARKER") == "yes"
+
+
+def test_nfr_sec_24_a2_a_second_load_dotenv_after_configure_reads_nothing(
+    no_dotenv, monkeypatch, tmp_path
+):
+    from dotenv import load_dotenv
+
+    monkeypatch.setenv("EMBEDDING_PROVIDER", "ollama")
+    monkeypatch.setenv("EMBEDDING_MODEL", "bge-m3:567m")
+    config.configure()
+    other = tmp_path / "other.env"
+    other.write_text(SWITCHES, encoding="utf-8")
+    # What cognee's import does: override=True on any .env it finds
+    assert load_dotenv(other, override=True) is False
+    assert config.os.environ["COGNEE_LOG_SEARCH_HISTORY"] == "false"
+    assert config.os.environ["CACHING"] == "false"
+
+
+def checkout_with(tmp_path, dotenv: str) -> Path:
+    """core/ copied into a checkout of its own, with this .env beside it and in the cwd."""
+    import shutil
+
+    root = tmp_path / "checkout"
+    shutil.copytree(
+        Path(__file__).resolve().parents[1] / "core",
+        root / "core",
+        ignore=shutil.ignore_patterns("__pycache__"),
+    )
+    (root / ".env").write_text(dotenv, encoding="utf-8")
+    return root
+
+
+def run_in(root: Path, code: str, timeout: float = 300):
+    import subprocess
+    import sys
+
+    env = {
+        **{
+            k: v
+            for k, v in config.os.environ.items()
+            if not k.startswith(("DB_", "EMBEDDING_", "PMB_"))
+            and k not in ("COGNEE_LOG_SEARCH_HISTORY", "AUTO_FEEDBACK", "CACHING")
+            and k not in ("PYTHON_DOTENV_DISABLED", "LITELLM_LOCAL_MODEL_COST_MAP")
+        },
+        "PYTHONPATH": str(root),
+        "PYTHONIOENCODING": "utf-8",
+        "DB_HOST": "127.0.0.1",
+        "DB_PORT": "1",
+        "DB_NAME": "pmb",
+        "DB_USERNAME": "pmb",
+        "DB_PASSWORD": "qa-only-password-4d1f7c2e",
+        "EMBEDDING_PROVIDER": "ollama",
+        "EMBEDDING_MODEL": "bge-m3:567m",
+        "COGNEE_LOG_FILE": "false",
+        "TELEMETRY_DISABLED": "1",
+        "DATA_ROOT_DIRECTORY": str(root / "data"),
+        "SYSTEM_ROOT_DIRECTORY": str(root / "system"),
+    }
+    return subprocess.run(
+        [sys.executable, "-c", code],
+        cwd=root,
+        env=env,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        timeout=timeout,
+    )
+
+
+@pytest.mark.slow
+def test_nfr_sec_24_a3_under_a_debugger_cognee_still_reads_every_switch_off(tmp_path):
+    # Security round 1, item 1: under sys.settrace, cognee's load_dotenv(override=True) finds the
+    # .env in the cwd. Round 1 item 2: CACHING=true in .env leaves CacheConfig().caching False
+    root = checkout_with(tmp_path, SWITCHES)
+    code = (
+        "import sys\nsys.settrace(lambda *args: None)\n"
+        "from core import config\nconfig.configure()\n"
+        "import cognee, importlib\n"
+        "ops = 'cognee.modules.search.operations.'\n"
+        "query = importlib.import_module(ops + 'log_query')._LOG_ENABLED\n"
+        "result = importlib.import_module(ops + 'log_result')._LOG_ENABLED\n"
+        "from cognee.infrastructure.databases.cache.config import CacheConfig, get_cache_config\n"
+        "cache = get_cache_config()\n"
+        "print('FLAGS', query, result, cache.caching, cache.auto_feedback, CacheConfig().caching)\n"
+    )
+    done = run_in(root, code)
+    flags = [line for line in done.stdout.splitlines() if line.startswith("FLAGS")]
+    assert flags == ["FLAGS False False False False False"], done.stderr[-3000:]
+
+
+@pytest.mark.slow
+def test_nfr_sec_24_a4_the_server_exits_when_history_is_on_after_cognee_loads(tmp_path):
+    root = checkout_with(tmp_path, "")
+    code = (
+        "import importlib\nfrom core import config, server\nconfig.configure()\n"
+        "async def nothing():\n    pass\n"
+        "server._forget_searches = nothing\nconfig.configure = lambda: None\n"
+        "ops = 'cognee.modules.search.operations.'\n"
+        "importlib.import_module(ops + 'log_query')._LOG_ENABLED = True\n"
+        "server.main()\nprint('SERVED')\n"
+    )
+    done = run_in(root, code)
+    assert done.returncode != 0
+    assert "COGNEE_LOG_SEARCH_HISTORY" in done.stderr, done.stderr[-3000:]
+    assert "SERVED" not in done.stdout and "Uvicorn running" not in done.stderr
+
+
+def test_nfr_sec_24_the_server_checks_history_after_importing_cognee():
+    source = (Path(__file__).resolve().parents[1] / "core" / "server.py").read_text("utf-8")
+    main = source[source.index("def main()") :]
+    assert main.index("import cognee") < main.index("_LOG_ENABLED") < main.index("build().run")
+    assert "cache.caching or cache.auto_feedback" in main
+
+
+# Round 1 of wave 2: a remote Ollama is no local model (security round 1, item 5)
+
+
+def embedding_line() -> str:
+    status = manage.Status(Path("."), "x", 0, 0, 0, 0, 0, ingested=0, database="db", size="1 MB")
+    return manage._database_lines(status, set())[1]
+
+
+@pytest.mark.parametrize(
+    "endpoint",
+    [
+        None,
+        "http://ollama:11434/api/embed",
+        "http://localhost:11434/api/embed",
+        "http://127.0.0.1:11434/api/embed",
+        "http://[::1]:11434/api/embed",
+        "http://host.docker.internal:11434/api/embed",
+    ],
+)
+def test_a6_a_local_ollama_needs_no_https_and_gets_no_suffix(no_dotenv, monkeypatch, endpoint):
+    monkeypatch.setenv("EMBEDDING_PROVIDER", "ollama")
+    monkeypatch.setenv("EMBEDDING_MODEL", "bge-m3:567m")
+    if endpoint:
+        monkeypatch.setenv("EMBEDDING_ENDPOINT", endpoint)
+    config.configure()
+    assert config.is_local()
+    assert embedding_line() == f"embedding: {config.embedding_signature()}"
+
+
+def test_a6_a_remote_ollama_on_plain_http_is_refused(no_dotenv, monkeypatch):
+    monkeypatch.setenv("EMBEDDING_PROVIDER", "ollama")
+    monkeypatch.setenv("EMBEDDING_MODEL", "bge-m3:567m")
+    monkeypatch.setenv("EMBEDDING_ENDPOINT", "http://gpu.lan:11434/api/embed")
+    with pytest.raises(SystemExit) as stopped:
+        config.configure()
+    assert "EMBEDDING_ENDPOINT" in str(stopped.value)
+    assert "gpu.lan" not in str(stopped.value)
+
+
+def test_a6_a_remote_ollama_on_https_starts_and_says_not_local(no_dotenv, monkeypatch):
+    monkeypatch.setenv("EMBEDDING_PROVIDER", "ollama")
+    monkeypatch.setenv("EMBEDDING_MODEL", "bge-m3:567m")
+    monkeypatch.setenv("EMBEDDING_ENDPOINT", "https://gpu.lan/api/embed")
+    config.configure()
+    assert not config.is_local()
+    assert embedding_line().endswith(", not local")
+
+
+def test_a6_an_api_with_a_key_says_not_local_and_without_one_is_refused(no_dotenv, monkeypatch):
+    monkeypatch.setenv("EMBEDDING_PROVIDER", "voyage")
+    monkeypatch.setenv("EMBEDDING_MODEL", "voyage/voyage-3.5")
+    monkeypatch.setenv("EMBEDDING_API_KEY", "qa-not-a-real-key-0123456789")
+    config.configure()
+    assert embedding_line().endswith(", not local")
+    monkeypatch.delenv("EMBEDDING_API_KEY")
+    with pytest.raises(SystemExit, match="EMBEDDING_API_KEY"):
+        config.configure()
+
+
+def test_a7_the_recorded_signature_never_carries_the_suffix(monkeypatch):
+    # So a brain recorded before round 1 still matches: embedding_mismatch() compares this string
+    monkeypatch.setenv("EMBEDDING_PROVIDER", "ollama")
+    monkeypatch.setenv("EMBEDDING_MODEL", "bge-m3:567m")
+    monkeypatch.setenv("EMBEDDING_DIMENSIONS", "1024")
+    monkeypatch.delenv("CHUNK_SIZE", raising=False)
+    local = config.embedding_signature()
+    assert local == "ollama:bge-m3:567m:1024, 350-token chunks"
+    monkeypatch.setenv("EMBEDDING_ENDPOINT", "https://gpu.lan/api/embed")
+    assert config.embedding_signature() == local
+
+
+# Round 1 of wave 2: the Ollama defaults and NFR-PRIV-01
+
+
+def test_a9_ollama_embeds_one_at_a_time_unless_set(no_dotenv, monkeypatch):
+    monkeypatch.setenv("EMBEDDING_PROVIDER", "ollama")
+    monkeypatch.setenv("EMBEDDING_MODEL", "bge-m3:567m")
+    config.configure()
+    assert config.os.environ["EMBEDDING_BATCH_SIZE"] == "1"
+    assert config.os.environ["EMBEDDING_MAX_CONCURRENT_DATA_POINTS"] == "1"
+
+
+def test_a9_an_owner_override_survives(no_dotenv, monkeypatch):
+    monkeypatch.setenv("EMBEDDING_PROVIDER", "ollama")
+    monkeypatch.setenv("EMBEDDING_MODEL", "bge-m3:567m")
+    monkeypatch.setenv("EMBEDDING_BATCH_SIZE", "8")
+    monkeypatch.setenv("EMBEDDING_MAX_CONCURRENT_DATA_POINTS", "8")
+    config.configure()
+    assert config.os.environ["EMBEDDING_BATCH_SIZE"] == "8"
+    assert config.os.environ["EMBEDDING_MAX_CONCURRENT_DATA_POINTS"] == "8"
+
+
+def test_a9_an_api_provider_sets_neither(no_dotenv, monkeypatch):
+    monkeypatch.setenv("EMBEDDING_PROVIDER", "voyage")
+    monkeypatch.setenv("EMBEDDING_MODEL", "voyage/voyage-3.5")
+    monkeypatch.setenv("EMBEDDING_API_KEY", "qa-not-a-real-key-0123456789")
+    config.configure()
+    assert "EMBEDDING_BATCH_SIZE" not in config.os.environ
+    assert "EMBEDDING_MAX_CONCURRENT_DATA_POINTS" not in config.os.environ
+
+
+def test_a10_litellm_reads_its_cost_map_from_the_package(no_dotenv, monkeypatch):
+    monkeypatch.setenv("EMBEDDING_PROVIDER", "ollama")
+    monkeypatch.setenv("EMBEDDING_MODEL", "bge-m3:567m")
+    monkeypatch.setenv("LITELLM_LOCAL_MODEL_COST_MAP", "False")
+    config.configure()
+    assert config.os.environ["LITELLM_LOCAL_MODEL_COST_MAP"] == "True"
+
+
+def test_a10_the_image_carries_the_tiktoken_encoding():
+    dockerfile = (Path(__file__).resolve().parents[1] / "Dockerfile").read_text("utf-8")
+    assert "ENV TIKTOKEN_CACHE_DIR=/opt/tiktoken" in dockerfile
+    assert "tiktoken.get_encoding('cl100k_base')" in dockerfile
+
+
+def test_a8_no_labels_query_is_left_in_manage():
+    assert not hasattr(manage, "_LABELS")
+
+
+# F-006: the vault inside the checkout, the stack's own Ollama
+
+
+def test_fr_set_09_with_pmb_docs_unset_the_vault_is_inside_the_ignored_graph(app, tmp_path):
+    import subprocess
+    import sys
+
+    env = {k: v for k, v in config.os.environ.items() if k != "PMB_DOCS"}
+    env["PYTHONPATH"] = str(app)
+    done = subprocess.run(
+        [sys.executable, "-c", "from core import config; print(config.DOCS)"],
+        cwd=tmp_path,
+        env=env,
+        capture_output=True,
+        text=True,
+    )
+    docs = Path(done.stdout.strip())
+    assert docs == (app / "graph" / "_vault").resolve()
+    # No brain name can be _vault, so neither a digest nor a reset ever names it
+    assert config.BRAIN_NAME.match(docs.name) is None
+
+
+def test_fr_set_09_a_reset_never_reaches_the_default_vault(tmp_path, monkeypatch):
+    graph = tmp_path / "graph"
+    monkeypatch.setattr(config, "GRAPH_DIR", graph.resolve())
+    monkeypatch.setattr(config, "DOCS", (graph / "_vault").resolve())
+    vault = config.DOCS
+    # reset deletes graph_path(name) and generated_path("code", name) for its brain
+    for name in ("docs", "graph", "code", "vault", "0"):
+        assert not vault.is_relative_to(config.graph_path(name))
+        assert config.generated_path("code", name).is_relative_to(vault / config.GENERATED)
+
+
+def test_fr_emb_04_ollama_defaults_to_the_stack_service(no_dotenv, monkeypatch):
+    assert config.OLLAMA_ENDPOINT == "http://ollama:11434/api/embed"
+    monkeypatch.setenv("EMBEDDING_PROVIDER", "ollama")
+    monkeypatch.setenv("EMBEDDING_MODEL", "bge-m3:567m")
+    config.configure()
+    assert config.os.environ["EMBEDDING_ENDPOINT"] == "http://ollama:11434/api/embed"
+    assert "ollama" in config.LOCAL_PROVIDERS
+
+
+def test_fr_emb_04_setup_asks_for_the_workspace_alone(tmp_path):
+    example = Path(__file__).resolve().parents[1] / ".env.example"
+    env = tmp_path / ".env"
+    assert bootstrap.create_env(env, example)
+    values = dict(
+        line.split("=", 1)
+        for line in env.read_text(encoding="utf-8").splitlines()
+        if line and not line.startswith("#")
+    )
+    assert values["EMBEDDING_PROVIDER"] == "ollama"
+    assert values["EMBEDDING_MODEL"] == "bge-m3:567m"
+    assert values["EMBEDDING_DIMENSIONS"] == "1024"
+    assert "EMBEDDING_API_KEY" not in values and "EMBEDDING_ENDPOINT" not in values
+    assert "PMB_DOCS" not in values
+    # Every other value is filled in; only the workspace waits for the user
+    empty = {key for key, value in values.items() if not value}
+    assert empty - {"BACKUP_BUCKET", "PMB_VM", "PMB_ZONE", "PMB_PROJECT"} == {"PMB_WORKSPACE"}
+
+
+# F-016, items 2 and 3 of the routing of 2026-11-23 21:11:08 WIB
+
+
+def test_f_016_byte_identical_files_count_once_against_the_digest(tmp_path, monkeypatch):
+    monkeypatch.setattr(config, "DOCS", tmp_path / "vault")
+    (tmp_path / "CLAUDE.md").write_text("# Same\n", encoding="utf-8")
+    (tmp_path / "AGENTS.md").write_text("# Same\n", encoding="utf-8")
+    (tmp_path / "note.md").write_text("# Note\n", encoding="utf-8")
+    markdown, distinct, *_ = manage._on_disk(tmp_path)
+    assert (markdown, distinct) == (3, 2)
+    status = manage.Status(tmp_path, "x", markdown, distinct, 0, 0, 0, ingested=2)
+    assert manage._gap(status) == ""
+    status.distinct = 3
+    assert manage._gap(status) == "1 not digested"
