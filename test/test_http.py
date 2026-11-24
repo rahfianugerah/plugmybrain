@@ -265,3 +265,104 @@ def test_fix_3_a_recall_query_reaches_no_log_and_no_log_file(served_as_composed)
     assert "qamarkerquery7d2c" not in server.output()
     logs = server.stack.root / "home" / ".cognee" / "logs"
     assert not logs.exists() or not any(logs.iterdir())
+
+
+# NFR-SEC-24 (D2 of 2026-11-23): no recall query or result outlives the call, old history is
+# purged at start-up, and no chat model is ever called
+
+
+class Recorder:
+    """Any HTTP endpoint, recording every request it receives."""
+
+    def __init__(self) -> None:
+        import threading
+        from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+        self.paths: list[str] = []
+        recorder = self
+
+        class Handler(BaseHTTPRequestHandler):
+            def _any(self):
+                recorder.paths.append(f"{self.command} {self.path}")
+                self.send_response(500)
+                self.end_headers()
+
+            do_GET = do_POST = _any  # noqa: N815
+
+            def log_message(self, *args):
+                pass
+
+        self.server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        self.url = f"http://127.0.0.1:{self.server.server_address[1]}/v1"
+        threading.Thread(target=self.server.serve_forever, daemon=True).start()
+
+
+def history(stack) -> tuple[int, int]:
+    queries = stack.sql("SELECT count(*) AS n FROM queries")[0]["n"]
+    return queries, stack.sql("SELECT count(*) AS n FROM results")[0]["n"]
+
+
+def test_nfr_sec_24_no_query_outlives_the_call_and_old_history_is_purged(stack, embedder):
+    marker = "qamarkerhistory5e1f"
+    notes = stack.folder("notes", {"a.md": "# Note\n\nThe vector index is created at digest."})
+    done = stack.digest(notes)
+    assert done.returncode == 0, done.stdout[-2000:]
+    # History kept before the requirement: rows the server must delete before its first call
+    stack.sql(
+        "INSERT INTO queries (id, text, query_type, user_id, created_at) VALUES "
+        "(gen_random_uuid(), $1, 'CHUNKS', gen_random_uuid(), now())",
+        f"{marker} old query",
+    )
+    stack.sql(
+        "INSERT INTO results (id, value, query_id, user_id, created_at) VALUES "
+        "(gen_random_uuid(), $1, gen_random_uuid(), gen_random_uuid(), now())",
+        f"{marker} old result",
+    )
+    assert history(stack) == (1, 1)
+
+    llm = Recorder()
+    home = stack.root / "home"
+    home.mkdir()
+    overrides = {
+        "HOME": str(home),
+        "USERPROFILE": str(home),
+        # .env turning both back on, as an owner might copy them
+        "COGNEE_LOG_SEARCH_HISTORY": "true",
+        "AUTO_FEEDBACK": "true",
+        "LLM_API_KEY": "qa-dummy-llm-key",
+        "LLM_ENDPOINT": llm.url,
+        "LLM_PROVIDER": "openai",
+        "LLM_MODEL": "openai/gpt-qa-stub",
+    }
+    for server in serve(stack, overrides):
+        # Purged before the server answered its first request
+        assert history(stack) == (0, 0)
+
+        async def scenario(server=server):
+            async with server.client() as session:
+                result = await session.call_tool(
+                    "recall", {"query": f"{marker} where is the vector index", "brain": "notes"}
+                )
+                return text(result)
+
+        reply = asyncio.run(scenario())
+        assert "--- a.md (note)" in reply
+        assert history(stack) == (0, 0)
+        assert llm.paths == []
+
+        # No file the server wrote holds the query: cognee's folders, the home folder, the graph
+        held = [
+            path
+            for folder in ("cognee-data", "cognee-system", "graph", "vault", "home")
+            for path in (stack.root / folder).rglob("*")
+            if path.is_file() and marker.encode() in path.read_bytes()
+        ]
+        assert held == []
+        assert marker not in server.output()
+    llm.server.shutdown()
+
+
+def test_nfr_sec_24_the_purge_is_quiet_on_a_database_cognee_never_touched(stack):
+    # A fresh database has no queries or results table, and the server still starts
+    for server in serve(stack, {}):
+        assert server.ready_s < 180

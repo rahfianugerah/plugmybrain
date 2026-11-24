@@ -385,3 +385,55 @@ def test_nfr_sec_03_and_05_no_marker_reaches_a_passage_or_the_embedder(stack, em
     assert paths(answer) == ["real.md"]
     assert "QAMARKER" not in answer["reply"]
     assert digested and not any("QAMARKER" in body for body in digested)
+
+
+# F-016, items 2 and 3 of the routing of 2026-11-23 21:11:08 WIB: a reset brain leaves the
+# database, and byte-identical files are counted once
+
+
+def brain_names(stack) -> list[str]:
+    return [row["name"] for row in stack.sql("SELECT name FROM datasets ORDER BY name")]
+
+
+def test_f_016_a_reset_brain_leaves_brains_and_status(stack):
+    folder = stack.folder(
+        "qa-alpha",
+        {
+            f"alpha{i}.md": f"# Alpha {i}\n\nAlpha note {i} about the orbital relay."
+            for i in (1, 2, 3)
+        },
+    )
+    ok(stack.digest(folder))
+    assert "qa-alpha" in brain_names(stack)
+
+    ok(stack.reset(folder))
+    assert "qa-alpha" not in brain_names(stack)
+    listed = ok(stack.run("-m", "core.cli", "list", str(stack.workspace)))
+    assert "qa-alpha" not in listed
+    [answer] = stack.recall([("orbital relay", "qa-alpha", 5)])
+    assert answer["error"].startswith("no documents in qa-alpha")
+    assert "nothing named 'qa-alpha'" in refused(stack.reset(folder))
+
+    ok(stack.digest(folder))
+    count = "SELECT count(*) AS n FROM dataset_data dd JOIN datasets ds ON ds.id = dd.dataset_id "
+    count += "WHERE ds.name = 'qa-alpha'"
+    assert stack.sql(count)[0]["n"] == 3
+    (folder / "alpha3.md").unlink()
+    ok(stack.digest(folder))
+    assert stack.sql(count)[0]["n"] == 2
+
+
+def test_f_016_byte_identical_files_are_counted_once_by_status(stack):
+    same = "# Agent entry\n\nRead the rules first."
+    folder = stack.folder(
+        "qa-dup", {"CLAUDE.md": same, "AGENTS.md": same, "note.md": "# Note\n\nA distinct note."}
+    )
+    ok(stack.digest(folder))
+    listed = ok(stack.run("-m", "core.cli", "list", str(folder)))
+    assert "markdown in the folder:   3" in listed
+    assert "  digested:               2" in listed
+    assert "not digested" not in listed and "gone from the folder" not in listed
+
+    (folder / "fourth.md").write_text("# Fourth\n\nNot digested yet.", encoding="utf-8")
+    listed = ok(stack.run("-m", "core.cli", "list", str(folder)))
+    assert "1 not digested" in listed

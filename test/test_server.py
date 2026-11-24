@@ -43,7 +43,7 @@ def started(monkeypatch, tmp_path):
 
     async def start(action, target, *flags):
         calls.append((action, str(target), flags))
-        job = jobs.Job(action, str(target), Done())
+        job = jobs.Job(action, str(target), Done(), flags)
         monkeypatch.setattr(jobs, "_current", job)
         return job
 
@@ -532,3 +532,182 @@ def test_code_map_without_a_question_asks_for_the_god_nodes(graphify):
 def test_fr_code_03_code_map_for_a_brain_with_no_map_says_so(monkeypatch, tmp_path):
     monkeypatch.setattr(config, "GRAPH_DIR", tmp_path / "graph")
     assert "No code map for docs" in call("code_map", {"brain": "docs"})
+
+
+# F-016, the wave 1 hardening (the CTO's decision of 2026-11-23)
+
+
+class Hanging:
+    """A job process still running until the test sets its returncode."""
+
+    returncode = None
+
+
+def test_f_016_a_plain_reset_never_joins_a_running_reset_of_everything(started, monkeypatch, audit):
+    # FR-DIG-04, FR-DIG-05, NFR-SEC-13: a job is its action, folder and flags
+    async def hang(action, target, *flags):
+        started.append((action, str(target), flags))
+        job = jobs.Job(action, str(target), Hanging(), flags)
+        monkeypatch.setattr(jobs, "_current", job)
+        return job
+
+    async def waits(job, seconds):
+        return not job.running
+
+    monkeypatch.setattr(jobs, "start", hang)
+    monkeypatch.setattr(jobs, "wait", waits)
+
+    first = call("reset", {"folder": "docs", "confirm": "everything", "everything": True})
+    assert "still running" in first
+    plain = call("reset", {"folder": "docs", "confirm": "docs"})
+    assert plain.startswith("Busy:")
+    assert [job[2] for job in started] == [("--yes", "--all")]
+    assert audit() == [("reset", "everything", "running"), ("reset", "docs", "busy")]
+
+    # Once the first job ends, a plain reset starts its own, with --yes alone
+    jobs.current().process.returncode = 0
+    call("reset", {"folder": "docs", "confirm": "docs"})
+    assert [job[2] for job in started] == [("--yes", "--all"), ("--yes",)]
+
+
+def test_f_016_the_same_reset_again_keeps_waiting_on_its_own_job(started, monkeypatch):
+    async def hang(action, target, *flags):
+        started.append((action, str(target), flags))
+        job = jobs.Job(action, str(target), Hanging(), flags)
+        monkeypatch.setattr(jobs, "_current", job)
+        return job
+
+    async def waits(job, seconds):
+        return False
+
+    monkeypatch.setattr(jobs, "start", hang)
+    monkeypatch.setattr(jobs, "wait", waits)
+    for _ in range(2):
+        assert "still running" in call("reset", {"folder": "docs", "confirm": "docs"})
+    assert len(started) == 1
+
+
+def test_f_016_an_unconfirmed_root_reset_whose_child_scan_fails_logs_one_error(
+    root_docs, monkeypatch, audit
+):
+    # FR-ADM-02, NFR-SEC-13: the outcome is set only after the child scan
+    real = config.Path.iterdir
+
+    def iterdir(self):
+        if self.name == "docs":
+            raise PermissionError(13, "Permission denied", str(self))
+        return real(self)
+
+    monkeypatch.setattr(config.Path, "iterdir", iterdir)
+    with pytest.raises(ToolError):
+        call("reset", {"folder": "docs", "confirm": ""})
+    assert audit() == [("reset", "root:docs", "error")]
+    assert root_docs == []
+
+
+@pytest.mark.slow
+def test_f_016_a_brains_call_answers_while_a_status_walk_runs(started, monkeypatch):
+    # FR-ADM-01: the status walk of a folder and of a root run off the event loop
+    import time
+
+    from core import manage
+
+    def slow_walk(*args, **kwargs):
+        time.sleep(5)
+        raise RuntimeError("walk ended")
+
+    async def found():
+        return [("docs", 1)]
+
+    monkeypatch.setattr(manage, "_on_disk", slow_walk)
+    monkeypatch.setattr(config, "children", slow_walk)
+    monkeypatch.setattr(retrieve, "brains", found)
+    assert brains_during("status", {"folder": "docs"}) < 2.0
+    (config.WORKSPACE / "docs" / ".pmb").write_text("root\n", encoding="utf-8")
+    assert brains_during("status", {"folder": "docs"}) < 2.0
+
+
+@pytest.mark.slow
+def test_f_016_a_brains_call_answers_while_an_unconfirmed_root_reset_walks(root_docs, monkeypatch):
+    # FR-ADM-02: the child walk of an unconfirmed root reset runs off the event loop
+    import time
+
+    def slow_walk(*args, **kwargs):
+        time.sleep(5)
+        return []
+
+    async def found():
+        return [("docs", 1)]
+
+    monkeypatch.setattr(config, "children", slow_walk)
+    monkeypatch.setattr(retrieve, "brains", found)
+    assert brains_during("reset", {"folder": "docs", "confirm": ""}) < 2.0
+
+
+def brains_during(tool: str, arguments: dict) -> float:
+    """Seconds a `brains` call took when made while `tool` was still walking."""
+    import time
+
+    async def scenario():
+        built = server.build()
+        slow = asyncio.create_task(built.call_tool(tool, arguments))
+        await asyncio.sleep(0.3)
+        started = time.monotonic()
+        reply = await asyncio.wait_for(built.call_tool("brains", {}), timeout=4)
+        took = time.monotonic() - started
+        assert not slow.done(), "the walk ended before brains answered"
+        assert "docs" in text(reply)
+        await asyncio.gather(slow, return_exceptions=True)
+        return took
+
+    return run(scenario())
+
+
+@pytest.mark.parametrize(
+    ("tool", "arguments"),
+    [
+        ("reset", {"folder": "docs", "confirm": "x" * 65}),
+        ("reset", {"folder": "f" * 1025}),
+        ("digest", {"folder": "docs", "wait_seconds": 601}),
+        ("digest", {"folder": "docs", "wait_seconds": -1}),
+    ],
+)
+def test_f_016_a_call_refused_at_argument_validation_logs_one_refused_line(
+    started, audit, tool, arguments
+):
+    # NFR-SEC-13, the case its row does not check
+    with pytest.raises(ToolError):
+        call(tool, arguments)
+    assert audit() == [(tool, "", "refused")]
+    assert started == []
+
+
+def test_f_016_a_reset_that_raises_inside_the_tool_logs_one_error_line(started, monkeypatch, audit):
+    def broken(target):
+        raise OSError("disk gone")
+
+    monkeypatch.setattr(config, "resolve_folder", broken)
+    with pytest.raises(ToolError):
+        call("reset", {"folder": "docs", "confirm": "docs"})
+    assert audit() == [("reset", "", "error")]
+
+
+def test_f_016_a_bad_read_tool_argument_writes_no_audit_line(searched, audit):
+    with pytest.raises(ToolError):
+        call("recall", {"query": "q", "brain": "docs", "top_k": 0})
+    assert audit() == []
+
+
+def test_f_016_each_child_brain_is_named_once(started, tmp_path):
+    # FR-ADM-02, item 1 of the routing of 2026-11-23 21:11:08 WIB
+    root = tmp_path / "qa-root"
+    for child, marker in (("qa-self", None), ("qa-alpha", None), ("aaa-claim", "brain qa-self")):
+        (root / child).mkdir(parents=True)
+        (root / child / "note.md").write_text("#", encoding="utf-8")
+        if marker:
+            (root / child / ".pmb").write_text(marker, encoding="utf-8")
+    (root / ".pmb").write_text("root", encoding="utf-8")
+    reply = call("reset", {"folder": "qa-root", "confirm": ""})
+    listed = reply.split("each child brain: ", 1)[1].split(".")[0]
+    assert sorted(listed.split(", ")) == ["qa-alpha", "qa-self"]
+    assert started == []
