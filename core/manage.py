@@ -123,8 +123,8 @@ async def remove(name: str, keep: frozenset[str] = frozenset()) -> int:
     import cognee
 
     rows = await retrieve.fetch(
-        "SELECT dd.data_id, dd.dataset_id FROM dataset_data dd "
-        "JOIN datasets ds ON ds.id = dd.dataset_id WHERE ds.name = $1",
+        "SELECT d.id AS data_id, d.dataset_id FROM data d "
+        "JOIN datasets ds ON ds.id = d.dataset_id WHERE ds.name = $1",
         name,
     )
     stale = [row for row in rows if str(row["data_id"]) not in keep]
@@ -177,8 +177,8 @@ async def status(target: Path, scan: bool = True) -> Status:
     try:
         try:
             rows = await connection.fetch(
-                "SELECT ds.name, count(dd.data_id) AS documents, min(ds.created_at) AS created "
-                "FROM datasets ds LEFT JOIN dataset_data dd ON dd.dataset_id = ds.id "
+                "SELECT ds.name, count(d.id) AS documents, min(ds.created_at) AS created "
+                "FROM datasets ds LEFT JOIN data d ON d.dataset_id = ds.id "
                 "GROUP BY ds.name ORDER BY ds.name"
             )
         except asyncpg.exceptions.UndefinedTableError:
@@ -321,8 +321,10 @@ async def reset(target: Path, everything: bool = False) -> ResetReport:
     import cognee
 
     if everything:
-        # Read before the prune drops the table the names live in
-        names = [name for name, _ in await retrieve.brains() if config.BRAIN_NAME.match(name)]
+        # Read before the prune drops the table the names live in. Names only, which every cognee
+        # schema holds, so this reset also clears a database an older cognee left
+        rows = await retrieve.fetch("SELECT name FROM datasets")
+        names = [row["name"] for row in rows if config.BRAIN_NAME.match(row["name"])]
         await cognee.prune.prune_data()
         await cognee.prune.prune_system(graph=True, vector=True, metadata=True)
         connection = await _connect()

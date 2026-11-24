@@ -3,11 +3,13 @@
 from __future__ import annotations
 
 import hashlib
+import io
 import math
 import re
 from dataclasses import dataclass, field
 from itertools import chain
 from pathlib import Path
+from types import SimpleNamespace
 from uuid import NAMESPACE_OID, uuid5
 
 from core import config
@@ -163,23 +165,25 @@ def _items(
     """One cognee DataItem per distinct content, and a line for each file that repeats one."""
     from cognee.tasks.ingestion.data_item import DataItem
 
-    # A card goes in as its text, which opens with `source: ` so cognee never reads it as a path
-    notes = ((p.relative_to(target).as_posix(), p.read_bytes(), str(p)) for p in documents)
-    code = ((label, text.encode(), text) for label, text in cards.items())
+    notes = ((p.relative_to(target).as_posix(), p.read_bytes()) for p in documents)
+    code = ((label, text.encode()) for label, text in cards.items())
 
     # One row per brain and content, never cognee's shared one: an identical file in two brains
     # then keeps its own path, NodeSet tag and delete. Identical bytes in one brain are one row
     items: list[DataItem] = []
     duplicates: list[str] = []
     seen: dict[str, str] = {}
-    for relative, content, data in chain(notes, code):
+    for relative, content in chain(notes, code):
         digest = hashlib.sha256(content).hexdigest()
         if digest in seen:
             duplicates.append(f"{relative} is identical to {seen[digest]}")
             continue
         seen[digest] = relative
         data_id = uuid5(NAMESPACE_OID, f"{dataset}:{digest}")
-        items.append(DataItem(data=data, label=relative, data_id=data_id))
+        # The bytes, in cognee's upload shape: a str it reads by its look, as a URL to fetch, a
+        # file inside its allowed roots, or else as text, which made a path the note's text
+        upload = SimpleNamespace(file=io.BytesIO(content), filename=f"{digest}.txt")
+        items.append(DataItem(data=upload, label=relative, data_id=data_id))
     return items, duplicates
 
 

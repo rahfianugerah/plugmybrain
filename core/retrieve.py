@@ -26,8 +26,8 @@ async def fetch(sql: str, *args) -> list:
 async def brains() -> list[tuple[str, int]]:
     """Every memory in the database and how many documents it holds."""
     rows = await fetch(
-        "SELECT ds.name, count(dd.data_id) AS documents FROM datasets ds "
-        "LEFT JOIN dataset_data dd ON dd.dataset_id = ds.id "
+        "SELECT ds.name, count(d.id) AS documents FROM datasets ds "
+        "LEFT JOIN data d ON d.dataset_id = ds.id "
         "GROUP BY ds.name ORDER BY ds.name"
     )
     return [(row["name"], row["documents"]) for row in rows]
@@ -37,8 +37,7 @@ async def members(chosen: list[str]) -> dict[str, str]:
     """Each document in these memories, by id, mapped to the path a reply names it by."""
     rows = await fetch(
         "SELECT d.id, coalesce(d.label, d.name) AS path, ds.name AS brain FROM data d "
-        "JOIN dataset_data dd ON dd.data_id = d.id "
-        "JOIN datasets ds ON ds.id = dd.dataset_id "
+        "JOIN datasets ds ON ds.id = d.dataset_id "
         "WHERE ds.name = ANY($1)",
         chosen,
     )
