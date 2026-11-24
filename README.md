@@ -3,9 +3,9 @@
 ![Python](https://img.shields.io/badge/Python-3.13-3776AB?logo=python&logoColor=white)
 ![PostgreSQL](https://img.shields.io/badge/PostgreSQL-18-4169E1?logo=postgresql&logoColor=white)
 ![Docker](https://img.shields.io/badge/Docker-Compose-2496ED?logo=docker&logoColor=white)
-![MCP](https://img.shields.io/badge/MCP-2.0-000000?logo=modelcontextprotocol&logoColor=white)
-![Cognee](https://img.shields.io/badge/Cognee-1.4.2-0F766E)
-![Graphify](https://img.shields.io/badge/Graphify-0.9.38-B45309)
+![MCP](https://img.shields.io/badge/MCP-2.2-000000?logo=modelcontextprotocol&logoColor=white)
+![Cognee](https://img.shields.io/badge/Cognee-1.5.0-0F766E)
+![Graphify](https://img.shields.io/badge/Graphify-0.9.70-B45309)
 ![Ollama](https://img.shields.io/badge/Ollama-0.40.17-000000?logo=ollama&logoColor=white)
 ![Obsidian](https://img.shields.io/badge/Obsidian-Optional-7C3AED?logo=obsidian&logoColor=white)
 ![Status](https://img.shields.io/badge/Status-Active-2EA043)
@@ -189,13 +189,24 @@ The embedding model is the only model in PlugMyBrain. `.env` starts on Ollama; a
 | `EMBEDDING_DIMENSIONS` | `1024` | `1024` |
 | `EMBEDDING_API_KEY` | Not used | Required |
 | `EMBEDDING_ENDPOINT` | Unset, for the stack's service; set only for an Ollama installed on the host | Only for an Atlas-issued Voyage key |
-| Start the stack with | `docker compose up -d --build` | `docker compose up -d --build mcp`, which never pulls Ollama |
+| `COMPOSE_PROFILES` | `ollama`, which starts the stack's `ollama` service | Empty, so Ollama is never pulled |
+| Start the stack with | `docker compose up -d --build` | `docker compose up -d --build` |
 | Text leaves the machine | No | Yes, every chunk |
 | Cost | None | Per token; the Voyage free tier covers a personal corpus |
 
-The `ollama` service publishes no port: only the server reaches it, over the compose network. It pulls `bge-m3:567m` by that exact tag: 1024 dimensions, multilingual, and an 8,192-token context. Another Ollama model needs `docker compose exec ollama ollama pull <model>` before `.env` names it.
+The `ollama` service publishes no port: only the server reaches it, over the compose network. It runs as an unprivileged user, and pulls `bge-m3:567m` by that exact tag: 1024 dimensions, multilingual, and an 8,192-token context. Another Ollama model needs `docker compose exec ollama ollama pull <model>` before `.env` names it. On the first start after an upgrade, a one-shot `ollama-volume` step hands the model volume an earlier version wrote over to that user, so the model is not downloaded again.
 
-**To stay on Voyage, or move to it, set the Voyage lines and start only the server.** In `.env`, replace the three Ollama lines with the Voyage block `.env.example` shows, with your key in `EMBEDDING_API_KEY`, then run `docker compose up -d --build mcp`. A `.env` that already names Voyage needs no change. A plain `docker compose up -d` would also start the `ollama` service and download it.
+**To stay on Voyage, or move to it, set the Voyage lines and leave `COMPOSE_PROFILES` empty.** In `.env`, replace the three Ollama lines with the Voyage block `.env.example` shows, with your key in `EMBEDDING_API_KEY`, set `COMPOSE_PROFILES=` with nothing after it, then run `docker compose up -d --build`. The empty profile keeps the `ollama` service out of the stack, so it is never downloaded. A `.env` that already names Voyage and has no `COMPOSE_PROFILES` line needs no change.
+
+**An existing install that embeds with the stack's Ollama adds one line to `.env` before its first rebuild after this version.** The `ollama` service now starts only under the Compose profile `ollama`, and a `.env` written before it lacks the line, so the stack would come up without Ollama and every digest and `recall` would fail to connect. Add:
+
+```text
+COMPOSE_PROFILES=ollama
+```
+
+A `.env` that names an API provider leaves it empty.
+
+**Every existing install rebuilds its memory once after updating to this version.** Cognee 1.5.0 changes the database schema, so once the stack is rebuilt, run `/pmb-reset all`, confirming `everything`, then `/pmb-digest` once for each brain. No markdown file is touched: the memory is rebuilt from them. With an API embedding, that digest embeds every note and code card again, which a paid provider bills.
 
 **An earlier checkout embedding with Ollama on the host names that endpoint, or moves to the service.** With `EMBEDDING_ENDPOINT` unset, the server now reaches the stack's `ollama` service rather than the host, and an untagged `EMBEDDING_MODEL=bge-m3` means `bge-m3:latest`, which the service does not hold. Either keep the host's Ollama with `EMBEDDING_ENDPOINT=http://host.docker.internal:11434/api/embed`, or set `EMBEDDING_MODEL=bge-m3:567m` and rebuild the memory, as below.
 
@@ -217,6 +228,7 @@ Every variable the project reads. Names only; the values live in `.env`, which i
 | `EMBEDDING_DIMENSIONS` | Yes | `1024`. Above 2000 the server refuses to start |
 | `EMBEDDING_API_KEY` | For an API | The embedding provider's key |
 | `EMBEDDING_ENDPOINT` | No | An Atlas-issued Voyage key, or an Ollama installed on the host. Unset, Ollama is the stack's `ollama` service |
+| `COMPOSE_PROFILES` | For Ollama | `ollama`, as `.env.example` sets it, starts the stack's `ollama` service. Empty when embedding through an API, so Ollama is never pulled |
 | `EMBEDDING_RATE_LIMIT_*` `EMBEDDING_BATCH_SIZE` | No | Throttling, for the Voyage free tier without a payment method |
 | `PMB_DOCS` | No | The vault generated notes go into, such as an Obsidian vault. Defaults to `graph/_vault` in this checkout. A checkout that relied on the earlier default, a `docs` folder beside it, sets this to that folder's absolute path |
 | `MCP_PUBLISH_PORT` | No | Host port for the MCP server. Default `9000` |
@@ -268,13 +280,13 @@ $env:PMB_VM="plugmybrain"; $env:PMB_ZONE="asia-southeast1-a"; $env:PMB_PROJECT="
 .\scripts\tunnel.ps1
 ```
 
-Then set `PMB_DB_HOST=host.docker.internal` and `PMB_DB_PORT=25432` in `.env`, and start the server, its `folders` step and the local embedding, without Postgres:
+Then set `PMB_DB_HOST=host.docker.internal` and `PMB_DB_PORT=25432` in `.env`, and start the server and the local embedding without Postgres. `--no-deps` starts only the services named, so each one-shot step is named too, before the service that waits on it: `folders` before `mcp`, and `ollama-volume` before `ollama`:
 
 ```bash
-docker compose up -d --no-deps folders ollama mcp
+docker compose up -d --no-deps folders ollama-volume ollama mcp
 ```
 
-With an API for the embedding, leave out `ollama`.
+With an API for the embedding, leave out `ollama-volume` and `ollama`.
 
 `scripts/backup.sh` runs a nightly `pg_dump` to a GCS bucket from cron on the VM and exits non-zero on an empty dump or a nearly full disk. **Restore once into a scratch database before trusting it.** The markdown remains the real backup: the whole database comes back from a digest.
 
@@ -302,12 +314,14 @@ docs/PRD.md      # what this is for, and what it deliberately is not
 
 ## Development
 
-Conda, an environment named `env`, Python 3.13. The image does not need it; it is for tests, the linter and the audits. The `dev` extra adds the exact test and audit tools CI uses.
+Conda, an environment named `env`, Python 3.13. The image does not need it; it is for tests, the linter and the audits. Then run the install lines CI runs: `setuptools` from `requirements.lock` first, then `requirements.lock` for the server and `requirements-ci.lock` for the test and audit tools, then the project with no dependencies; a package `environment.yml` already installed at the locked version is kept as it is, so only CI and the image are hash-checked end to end.
 
 ```bash
 conda env update -f environment.yml
 conda activate env
-pip install -e ".[dev]"
+python -m pip install --require-hashes --only-binary :all: -c requirements.lock setuptools
+python -m pip install --require-hashes --only-binary :all: --no-binary langdetect --no-build-isolation -r requirements.lock -r requirements-ci.lock
+python -m pip install --no-deps --no-build-isolation -e .
 ruff format --check .
 ruff check .
 pytest

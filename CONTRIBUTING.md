@@ -29,12 +29,14 @@ PlugMyBrain is maintained by one person and open to contributions from anyone wh
    cd plugmybrain
    ```
 
-2. Create the environment. The `dev` extra adds the exact test and audit tools CI uses:
+2. Create the environment, then run the install lines CI runs: `setuptools` from `requirements.lock` first, then `requirements.lock` for the server and `requirements-ci.lock` for the test and audit tools, then the project with no dependencies. A package `environment.yml` already installed at the locked version is kept as it is, so only CI and the image are hash-checked end to end:
 
    ```bash
    conda env update -f environment.yml
    conda activate env
-   pip install -e ".[dev]"
+   python -m pip install --require-hashes --only-binary :all: -c requirements.lock setuptools
+   python -m pip install --require-hashes --only-binary :all: --no-binary langdetect --no-build-isolation -r requirements.lock -r requirements-ci.lock
+   python -m pip install --no-deps --no-build-isolation -e .
    ```
 
 3. Create `.env`. On its first run, setup writes it from `.env.example` with a random `DB_PASSWORD` it never shows, and stops. Then set `PMB_WORKSPACE` in it by hand; the embedding already points at the stack's own Ollama service. **Never commit `.env`, and never delete it once the stack has run:** Postgres keeps the password its volume was created with.
@@ -106,7 +108,8 @@ CI runs six checks on every push and pull request, on Ubuntu 24.04 with Python 3
 ruff format --check .
 ruff check .
 bandit -c pyproject.toml -r core --severity-level high
-pip-audit --skip-editable --vulnerability-service osv
+pip-audit -r requirements.lock --require-hashes --disable-pip --vulnerability-service osv
+pip-audit -r requirements-ci.lock --require-hashes --disable-pip --vulnerability-service osv
 pytest
 gitleaks git --redact .
 ```
@@ -116,7 +119,7 @@ gitleaks git --redact .
 | `ruff format --check` | A file `ruff format .` would change. Run `ruff format .` to fix it |
 | `ruff check` | Any lint finding |
 | `bandit` | A high-severity finding in `core/`. A skip goes in `[tool.bandit]` in `pyproject.toml`, with its reason |
-| `pip-audit` | A high or critical advisory, or one with no published severity, against a package in `requirements.txt`. An advisory is skipped only with its reason written beside it in `.github/workflows/ci.yml`. Locally it lists every finding, the transitive ones too |
+| `pip-audit` | A high or critical advisory, or one whose severity cannot be read, in any package of either lock, direct or transitive, as graded by `.github/audit_gate.py`, or a lock that could not be audited. An advisory passes only when `.github/workflows/ci.yml` lists it as an exception with its reason and the change that removes it. Locally the two commands above list every finding, the listed exceptions too |
 | `pytest` | Any failing test |
 | `gitleaks` | A secret in a commit. CI scans the commits a push or pull request adds, and the command above scans the whole history |
 
