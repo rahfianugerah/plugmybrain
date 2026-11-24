@@ -9,7 +9,8 @@ env-vars.yaml
 !env-vars.example.yaml
 *.pem
 *.key
-graph/
+graph/*
+!graph/.gitkeep
 .last-tag
 .pytest_cache/
 .ruff_cache/
