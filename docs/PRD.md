@@ -96,7 +96,7 @@ Planned in this phase:
 - The server reads only the folder in `PMB_WORKSPACE`, read-only.
 - Ingestion runs in the Linux container: on the Windows host Cognee's subprocess workers hang.
 - Everything runs in Docker containers. The one-time agent wiring runs a Python 3.10 or later on the host, standard library only.
-- Cognee is pinned at 1.4.2 and Graphify at 0.9.38; both are internal APIs this project depends on.
+- Cognee is pinned at 1.5.0, `mcp` at 2.2.0 and Graphify at 0.9.70, each with its hashes in a lock file; all three are internal APIs this project depends on.
 - Postgres as Cognee's graph store is released by Cognee as a demo feature. Whether its terms allow a public release that depends on it is To be confirmed <code style="color: yellow">Needs Confirmation</code>.
 - Every port binds to loopback.
 - No public release before the owner adds the license, which the owner does at the end of this phase.
