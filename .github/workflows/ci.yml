@@ -44,65 +44,32 @@ jobs:
           if git cat-file -e "${BASE}^{commit}" 2>/dev/null; then range="$BASE..$GITHUB_SHA"; fi
           "$RUNNER_TEMP/gitleaks" git --redact --verbose --log-opts="$range" .
 
-      - name: Install the pinned dependencies and the dev tools
-        run: python -m pip install -r requirements.txt -e ".[dev]"
+      - name: Install the hashed locks, then the project with no dependencies
+        run: |
+          # langdetect ships no wheel: it builds against the lock's setuptools, installed first,
+          # so no build step fetches a package the locks did not hash
+          python -m pip install --require-hashes --only-binary :all: -c requirements.lock setuptools
+          python -m pip install --require-hashes --only-binary :all: --no-binary langdetect \
+            --no-build-isolation -r requirements.lock -r requirements-ci.lock
+          python -m pip install --no-deps --no-build-isolation -e .
 
       - name: bandit, failing on a high-severity finding
         # Each skip, with its reason, goes in [tool.bandit] in pyproject.toml
         run: bandit -c pyproject.toml -r core --severity-level high
 
-      - name: pip-audit, failing on a high finding in a direct dependency
+      - name: pip-audit over each lock, failing on a high or critical advisory in any package
         run: |
-          # pip-audit grades nothing, so a direct dependency's finding takes its GHSA severity.
-          # Written exceptions, CTO 2026-11-24; --ignore-vuln drops each from the JSON graded below.
-          # PYSEC-2026-3816, cognee 1.4.2: PlugMyBrain never starts Cognee's FastAPI app (cognee.api.client), which holds the settings route; core/server.py is the only HTTP server. Remove with F-017, the lock item
-          # CVE-2026-115563, mcp 2.0.0: only in mcp.client.auth; this is a server and uses no mcp client. Remove with F-017, the lock item
-          pip-audit --skip-editable --vulnerability-service osv --format json \
-            --ignore-vuln PYSEC-2026-3816 --ignore-vuln CVE-2026-115563 \
-            --output "$RUNNER_TEMP/audit.json" || true
-          python - "$RUNNER_TEMP/audit.json" <<'PY'
-          import json
-          import re
-          import sys
-          import urllib.request
-          from pathlib import Path
-
-
-          def canonical(name):
-              return re.sub(r"[-_.]+", "-", name).lower()
-
-
-          def severity(ids):
-              """The GHSA severity of one finding; UNKNOWN fails closed."""
-              for vuln_id in ids:
-                  if vuln_id.startswith("GHSA-"):
-                      url = f"https://api.osv.dev/v1/vulns/{vuln_id}"
-                      with urllib.request.urlopen(url, timeout=30) as response:
-                          record = json.load(response)
-                      return record.get("database_specific", {}).get("severity") or "UNKNOWN"
-              return "UNKNOWN"
-
-
-          direct = {
-              canonical(re.match(r"[A-Za-z0-9._-]+", line).group())
-              for line in Path("requirements.txt").read_text().splitlines()
-              if line.strip() and not line.startswith("#")
-          }
-          blocking = 0
-          for dependency in json.loads(Path(sys.argv[1]).read_text())["dependencies"]:
-              name = canonical(dependency["name"])
-              for vuln in dependency.get("vulns", []):
-                  ids = [vuln["id"], *vuln.get("aliases", [])]
-                  level = severity(ids) if name in direct else "transitive"
-                  fixed = ", ".join(vuln.get("fix_versions", [])) or "none"
-                  print(f"{name} {dependency['version']} {vuln['id']}: {level}, fixed in {fixed}")
-                  blocking += level in {"HIGH", "CRITICAL", "UNKNOWN"}
-          if blocking:
-              sys.exit(
-                  f"{blocking} high finding(s) in a direct dependency. A fix that needs a "
-                  "cognee, mcp or graphifyy bump goes to the CTO, per NFR-MAINT-01."
-              )
-          PY
+          # Written exceptions: why PlugMyBrain cannot reach each, and the change that removes it.
+          # An advisory PlugMyBrain can reach is never an exception; it goes to the CTO.
+          # GHSA-g6cj-pr64-35w5, cryptography 49.0.0, high: PKCS#7 EnvelopedData decryption, which nothing installed calls; cognee 1.5.0 caps cryptography below 50, the fix. Remove with a cognee bump to 1.5.4 or later
+          # GHSA-v4x8-3wr5-3wq8, filelock 3.32.7, high: ReadWriteLock, which nothing installed uses; cognee 1.5.0 caps filelock below 4, the fix is 4.2.1. Remove with a cognee bump to 1.6.10 or later
+          for lock in requirements.lock requirements-ci.lock; do
+            pip-audit -r "$lock" --require-hashes --disable-pip --vulnerability-service osv \
+              --ignore-vuln GHSA-g6cj-pr64-35w5 --ignore-vuln GHSA-v4x8-3wr5-3wq8 \
+              --format json --output "$RUNNER_TEMP/$lock.json" || true
+          done
+          python .github/audit_gate.py "$RUNNER_TEMP/requirements.lock.json" \
+            "$RUNNER_TEMP/requirements-ci.lock.json"
 
       - name: ruff
         run: |
