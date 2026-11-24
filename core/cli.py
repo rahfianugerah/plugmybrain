@@ -116,8 +116,15 @@ def _why_empty(target: Path) -> str | None:
     return None
 
 
-def map_code(target: Path) -> str:
-    """Build the Graphify code map, copy its report into the vault, and say what happened."""
+def _literal(pattern: str) -> str:
+    """A glob whose every character Graphify's exclude parser keeps as written: each one it
+    would read as syntax goes in a one-character class, which it leaves alone."""
+    return "".join(f"[{c}]" if c.isspace() or c == "\\" else c for c in glob.escape(pattern))
+
+
+def map_code(target: Path, kept: list[Path] | None = None) -> str:
+    """Build the Graphify code map, copy its report into the vault, and say what happened.
+    `kept` is codecards.kept_out(target), when the caller already walked the folder."""
     exe = shutil.which("graphify")
     if exe is None:
         return "skipped, graphify is not installed here"
@@ -134,9 +141,9 @@ def map_code(target: Path) -> str:
         # A leading / anchors it at the scan root, and keeps a ! or # name from being syntax
         links = [
             arg
-            for path in codecards.kept_out(root)
+            for path in (codecards.kept_out(root) if kept is None else kept)
             if path.is_symlink()
-            for arg in ("--exclude", "/" + glob.escape(path.relative_to(root).as_posix()))
+            for arg in ("--exclude", "/" + _literal(path.relative_to(root).as_posix()))
         ]
         # --code-only keeps it on local tree-sitter: no key, nothing uploaded
         error = _graphify(
@@ -219,7 +226,9 @@ async def digest_one(target: Path) -> None:
         raise SystemExit(f"no markdown or source under {target}, so there is nothing to remember.")
     # Before Graphify writes, so a brain another folder holds keeps its own code map
     await ingest.claim(target, name)
-    code_map = map_code(target)
+    # One walk per digest, for Graphify's excludes and the report's count alike
+    kept = codecards.kept_out(target)
+    code_map = map_code(target, kept)
     # Cards from this digest's map only: a failed run leaves the last graph.json behind
     built = code_map == str(config.generated_path("code", name, "GRAPH_REPORT.md"))
     cards = codecards.cards(target, name) if built else {}
@@ -227,7 +236,7 @@ async def digest_one(target: Path) -> None:
         raise SystemExit(f"no markdown under {target}, and no code map to remember: {code_map}")
     report = await ingest.ingest(target, name, documents, cards)
     # One list governs both, so what it keeps from either is kept from both (NFR-SEC-03)
-    _print_report(target, report, sorted({*skipped, *codecards.kept_out(target)}), code_map)
+    _print_report(target, report, sorted({*skipped, *kept}), code_map)
 
 
 def _print_report(target: Path, report: IngestReport, skipped: list[Path], code_map: str) -> None:
