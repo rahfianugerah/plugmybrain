@@ -1,5 +1,6 @@
 # What a review of the files can prove: the F-015 layout, and the compose, Dockerfile and
 # command settings that F-010 and F-005 rely on. The running stack is checked by QA by hand.
+import json
 import re
 import shutil
 import subprocess
@@ -125,8 +126,13 @@ def test_nfr_sec_19_the_dev_overlay_applies_only_through_compose_file():
     assert "COMPOSE_FILE=compose.yaml;compose.override.yaml;compose.dev.yaml" in text
 
 
-def test_fr_dev_01_the_image_installs_core_editable_so_the_mount_is_what_runs():
-    assert "pip install --no-cache-dir --no-deps -e ." in (REPO / "Dockerfile").read_text("utf-8")
+def test_fr_dev_01_the_image_runs_core_from_app_so_the_mount_is_what_runs():
+    # F-017: the project is no longer installed; python -m core.server runs /app/core, which
+    # compose.dev.yaml mounts over
+    dockerfile = (REPO / "Dockerfile").read_text("utf-8")
+    assert "-e ." not in dockerfile
+    assert "COPY --chown=app:app . /app" in dockerfile and "\nWORKDIR /app\n" in dockerfile
+    assert compose("compose.dev.yaml")["services"]["mcp"]["volumes"] == ["./core:/app/core:ro"]
 
 
 # The fix round from the solution analysis of 2026-11-22 22:22:47 WIB
@@ -193,24 +199,28 @@ MODEL = "bge-m3:567m"
 
 def test_nfr_sec_07_the_ollama_image_is_pinned_and_reached_only_on_the_network():
     ollama = compose("compose.yaml")["services"]["ollama"]
-    image, tag = ollama["image"].rsplit(":", 1)
-    assert image == "ollama/ollama" and re.fullmatch(r"\d+\.\d+\.\d+", tag)
+    # F-018: tag and multi-platform digest
+    assert re.fullmatch(r"ollama/ollama:\d+\.\d+\.\d+@sha256:[0-9a-f]{64}", ollama["image"])
     assert "ports" not in ollama and "expose" not in ollama
-    assert ollama["volumes"] == ["pmb-ollama:/root/.ollama"]
+    assert ollama["volumes"] == ["pmb-ollama:/home/ollama/.ollama"]
     assert ollama["mem_limit"]
 
 
 def test_nfr_sec_07_the_model_is_pulled_by_its_exact_tag_and_matches_the_example():
     ollama = compose("compose.yaml")["services"]["ollama"]
     entry = " ".join(ollama["entrypoint"])
-    assert f"ollama pull {MODEL}" in entry and "latest" not in entry
-    assert ollama["healthcheck"]["test"] == ["CMD", "ollama", "show", MODEL]
+    # L6: the tag is written once, as PMB_MODEL, for the pull, the loop and the healthcheck
+    assert ollama["environment"]["PMB_MODEL"] == MODEL
+    assert 'ollama pull "$$PMB_MODEL"' in entry and 'ollama show "$$PMB_MODEL"' in entry
+    assert "latest" not in entry
+    assert ollama["healthcheck"]["test"] == ["CMD-SHELL", 'ollama show "$$PMB_MODEL"']
+    assert (REPO / "compose.yaml").read_text("utf-8").count(MODEL) == 1
     example = (REPO / ".env.example").read_text("utf-8")
     assert f"\nEMBEDDING_MODEL={MODEL}\n" in example
     assert "\nEMBEDDING_PROVIDER=ollama\n" in example
 
 
-@pytest.mark.parametrize("service", ["ollama", "folders"])
+@pytest.mark.parametrize("service", ["ollama", "ollama-volume", "folders"])
 def test_nfr_sec_21_the_new_services_drop_every_capability(service):
     settings = compose("compose.yaml")["services"][service]
     assert "no-new-privileges:true" in settings["security_opt"]
@@ -218,7 +228,7 @@ def test_nfr_sec_21_the_new_services_drop_every_capability(service):
     assert set(settings.get("cap_add") or []) <= {"CHOWN"}
 
 
-@pytest.mark.parametrize("service", ["ollama", "folders"])
+@pytest.mark.parametrize("service", ["ollama", "ollama-volume", "folders"])
 def test_nfr_sec_13_the_new_services_rotate_their_log(service):
     assert compose("compose.yaml")["services"][service]["logging"]["options"]["max-size"]
 
@@ -244,8 +254,10 @@ def test_c1_graph_gitkeep_is_tracked_and_everything_else_in_graph_is_ignored():
     assert git("check-ignore", "-q", "graph/.gitkeep").returncode == 1
     assert git("check-ignore", "-q", "graph/docs/x.json").returncode == 0
     assert git("check-ignore", "-q", "graph/_vault/graph/code/x/GRAPH_REPORT.md").returncode == 0
+    assert git("ls-files", "--", "graph").stdout.split() == ["graph/.gitkeep"]
+    # Nothing else under graph/ shows up, whether .gitkeep is committed yet or not
     listed = git("status", "--short", "-uall", "--", "graph").stdout.split("\n")
-    assert [line[3:] for line in listed if line] == ["graph/.gitkeep"]
+    assert [line[3:] for line in listed if line] in ([], ["graph/.gitkeep"])
 
 
 def test_c2_folders_hands_over_only_an_empty_root_owned_vault():
@@ -268,7 +280,7 @@ def test_c4_ollama_truncates_at_a_2048_token_context():
 
 def test_c_readme_starts_folders_with_no_deps():
     readme = (REPO / "README.md").read_text("utf-8")
-    assert "docker compose up -d --no-deps folders ollama mcp" in readme
+    assert "docker compose up -d --no-deps folders ollama-volume ollama mcp" in readme
     assert "--no-deps ollama mcp" not in readme
 
 
@@ -334,9 +346,10 @@ def test_nfr_sec_20_environment_mirrors_the_requirements_and_pins_the_tools():
 
 def test_nfr_maint_01_cognee_graphify_and_mcp_stay_pinned():
     runtime = requirements((REPO / "requirements.txt").read_text("utf-8"))
-    assert runtime["cognee[postgres-binary]"] == "1.4.2"
-    assert runtime["graphifyy"] == "0.9.38"
-    assert runtime["mcp"] == "2.0.0"
+    # F-017's bumps, D13: graphifyy 0.9.70 or later
+    assert runtime["cognee[postgres-binary]"] == "1.5.0"
+    assert runtime["graphifyy"] == "0.9.70"
+    assert runtime["mcp"] == "2.2.0"
 
 
 @pytest.mark.parametrize("name", ["compose.yaml", "compose.override.yaml", "compose.dev.yaml"])
@@ -347,10 +360,17 @@ def test_nfr_sec_20_every_image_is_pinned_to_a_version_tag(name):
             assert ":" in image and not image.endswith(":latest"), f"{name} {service} {image}"
 
 
+def dockerfile_base() -> str:
+    """The base both stages use: the value of `ARG PYTHON=` (L10)."""
+    text = (REPO / "Dockerfile").read_text("utf-8")
+    return re.search(r"^ARG PYTHON=(\S+)$", text, re.MULTILINE).group(1)
+
+
 def test_nfr_sec_20_both_dockerfile_stages_use_the_same_exact_python():
     froms = re.findall(r"^FROM (\S+)", (REPO / "Dockerfile").read_text("utf-8"), re.MULTILINE)
-    assert len(froms) == 2 and froms[0] == froms[1]
-    assert re.fullmatch(r"python:\d+\.\d+\.\d+-slim-\w+", froms[0])
+    assert froms == ["${PYTHON}", "${PYTHON}"]
+    # F-017: exact tag and multi-platform index digest
+    assert re.fullmatch(r"python:\d+\.\d+\.\d+-slim-\w+@sha256:[0-9a-f]{64}", dockerfile_base())
 
 
 def test_contract_5_the_postgres_tag_matches_the_suite():
@@ -395,11 +415,14 @@ def test_nfr_sec_20_and_nfr_test_02_ci_runs_every_gate_on_linux():
     for command in (
         '/gitleaks" git --redact',
         "bandit -c pyproject.toml -r core --severity-level high",
-        "pip-audit --skip-editable",
+        'pip-audit -r "$lock" --require-hashes --disable-pip',
+        "python .github/audit_gate.py",
         "ruff format --check .",
         "ruff check .",
         "python -m pytest",
-        'pip install -r requirements.txt -e ".[dev]"',
+        "--require-hashes --only-binary :all: --no-binary langdetect",
+        "-r requirements.lock -r requirements-ci.lock",
+        "pip install --no-deps --no-build-isolation -e .",
         "sha256sum --check --strict",
     ):
         assert command in script, command
@@ -408,9 +431,248 @@ def test_nfr_sec_20_and_nfr_test_02_ci_runs_every_gate_on_linux():
 def test_nfr_sec_20_ci_tests_on_the_image_python_and_a_pinned_gitleaks():
     job = next(iter(workflow()["jobs"].values()))
     setup = next(s for s in job["steps"] if s.get("uses", "").startswith("actions/setup-python"))
-    dockerfile = (REPO / "Dockerfile").read_text("utf-8")
-    froms = re.findall(r"^FROM python:(\d+\.\d+\.\d+)", dockerfile, re.MULTILINE)
-    assert setup["with"]["python-version"] == froms[0]
+    version = re.match(r"python:(\d+\.\d+\.\d+)-", dockerfile_base()).group(1)
+    assert setup["with"]["python-version"] == version
     install = next(s for s in job["steps"] if "VERSION" in (s.get("env") or {}))
     assert re.fullmatch(r"\d+\.\d+\.\d+", install["env"]["VERSION"])
     assert re.fullmatch(r"[0-9a-f]{64}", install["env"]["SHA256"])
+
+
+# F-017: the hashed locks, the image's install, and the audit gate (NFR-SEC-20, NFR-MAINT-01)
+
+LOCKS = ("requirements.lock", "requirements-ci.lock")
+
+
+def canonical(name: str) -> str:
+    return re.sub(r"[-_.]+", "-", name.split("[")[0]).lower()
+
+
+def locked(name: str) -> dict[str, dict]:
+    """Each package of a uv lock by its canonical name: its exact version and its hashes."""
+    packages: dict[str, dict] = {}
+    current = None
+    for line in (REPO / name).read_text("utf-8").splitlines():
+        if line and not line[0].isspace() and not line.startswith("#"):
+            spec = line.split(";")[0].rstrip(" \\")
+            package, version = spec.split("==")
+            current = canonical(package)
+            packages[current] = {"version": version.strip(), "hashes": []}
+        elif "--hash=" in line:
+            packages[current]["hashes"].append(line.strip(" \\").removeprefix("--hash="))
+    return packages
+
+
+@pytest.mark.parametrize("name", LOCKS)
+def test_nfr_sec_20_every_locked_package_is_exact_and_hashed(name):
+    packages = locked(name)
+    assert len(packages) > 10, name
+    for package, entry in packages.items():
+        assert re.fullmatch(r"[0-9][\w.+!]*", entry["version"]), (package, entry["version"])
+        assert entry["hashes"], package
+        assert all(re.fullmatch(r"sha256:[0-9a-f]{64}", h) for h in entry["hashes"]), package
+
+
+@pytest.mark.parametrize("name", LOCKS)
+def test_nfr_sec_20_each_lock_was_generated_with_hashes_for_python_3_13(name):
+    header = (REPO / name).read_text("utf-8").splitlines()[:3]
+    command = next(line for line in header if "pip compile" in line)
+    assert "--python-version 3.13" in command and "--generate-hashes" in command
+
+
+def test_nfr_sec_20_the_image_lock_holds_every_runtime_pin_at_its_version():
+    image = locked("requirements.lock")
+    runtime = requirements((REPO / "requirements.txt").read_text("utf-8"))
+    assert {canonical(n): image[canonical(n)]["version"] for n in runtime} == {
+        canonical(n): v for n, v in runtime.items()
+    }
+
+
+def test_nfr_sec_20_the_ci_lock_holds_the_dev_pins_and_agrees_with_the_image_lock():
+    image, tools = locked("requirements.lock"), locked("requirements-ci.lock")
+    project = tomllib.loads((REPO / "pyproject.toml").read_text("utf-8"))
+    for line in project["project"]["optional-dependencies"]["dev"]:
+        name, version = line.split("==")
+        assert tools[canonical(name)]["version"] == version, name
+    shared = set(image) & set(tools)
+    assert {n: tools[n]["version"] for n in shared} == {n: image[n]["version"] for n in shared}
+
+
+def test_nfr_sec_20_the_image_installs_only_from_the_lock_and_checks_every_hash():
+    dockerfile = (REPO / "Dockerfile").read_text("utf-8")
+    # One command per line once continuations are joined, then one per `&&`
+    joined = dockerfile.replace("\\\n", " ").splitlines()
+    installs = [cmd for line in joined for cmd in line.split("&&") if "pip install" in cmd]
+    assert len(installs) == 2, installs
+    assert all("--require-hashes" in step and "--only-binary :all:" in step for step in installs)
+    assert "-r requirements.lock" in installs[1] and "requirements.txt" not in dockerfile
+    assert "COPY requirements.lock ." in dockerfile
+
+
+def test_nfr_sec_20_the_build_backend_is_the_locked_setuptools():
+    project = tomllib.loads((REPO / "pyproject.toml").read_text("utf-8"))
+    [backend] = project["build-system"]["requires"]
+    name, version = backend.split("==")
+    assert locked("requirements.lock")[canonical(name)]["version"] == version
+
+
+def ci_script() -> str:
+    steps = next(iter(workflow()["jobs"].values()))["steps"]
+    return "\n".join(step.get("run", "") for step in steps)
+
+
+def test_nfr_maint_01_ci_lists_neither_d11_ignore():
+    text = WORKFLOW.read_text("utf-8")
+    for advisory in ("PYSEC-2026-3816", "CVE-2026-115563"):
+        assert advisory not in text, advisory
+
+
+def test_nfr_sec_20_every_audit_exception_is_written_with_its_reason_and_its_removal():
+    script = ci_script()
+    ignored = re.findall(r"--ignore-vuln (\S+)", script)
+    assert ignored, "no exception, so this test holds nothing; delete it with the last one"
+    comments = [line.strip() for line in script.splitlines() if line.strip().startswith("#")]
+    for advisory in ignored:
+        [written] = [line for line in comments if line.startswith(f"# {advisory}")]
+        assert "Remove with" in written and len(written) > 80, written
+
+
+def test_nfr_sec_20_ci_audits_both_locks_and_gates_both_reports():
+    script = ci_script()
+    assert "for lock in requirements.lock requirements-ci.lock; do" in script
+    assert "--format json" in script
+    gate_line = script[script.index("python .github/audit_gate.py") :]
+    assert "requirements.lock.json" in gate_line and "requirements-ci.lock.json" in gate_line
+
+
+# L9: the audit gate's Python in its own file, failing closed
+
+
+def gate():
+    import importlib.util
+
+    path = REPO / ".github" / "audit_gate.py"
+    spec = importlib.util.spec_from_file_location("audit_gate", path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def audit_report(tmp_path, dependencies, name="audit.json") -> str:
+    path = tmp_path / name
+    path.write_text(json.dumps({"dependencies": dependencies}), "utf-8")
+    return str(path)
+
+
+def vulnerable(advisory="GHSA-aaaa-bbbb-cccc"):
+    return [{"name": "x", "version": "1", "vulns": [{"id": advisory, "aliases": []}]}]
+
+
+@pytest.mark.parametrize(
+    ("level", "code"), [("HIGH", 1), ("CRITICAL", 1), ("UNKNOWN", 1), ("MODERATE", 0), ("LOW", 0)]
+)
+def test_nfr_sec_20_the_gate_blocks_high_critical_and_unread_severities(tmp_path, level, code):
+    module = gate()
+    module.severity = lambda ids: level
+    assert module.main([audit_report(tmp_path, vulnerable())]) == code
+
+
+def test_nfr_sec_20_the_gate_blocks_a_package_it_could_not_audit(tmp_path):
+    skipped = [{"name": "x", "version": "1", "skip_reason": "not on PyPI"}]
+    assert gate().main([audit_report(tmp_path, skipped)]) == 1
+
+
+def test_nfr_sec_20_the_gate_fails_on_a_missing_report_or_none(tmp_path):
+    module = gate()
+    with pytest.raises(FileNotFoundError):
+        module.main([str(tmp_path / "missing.json")])
+    with pytest.raises(SystemExit):
+        module.main([])
+
+
+def test_nfr_sec_20_the_gate_reads_an_advisory_without_a_ghsa_id_as_unknown():
+    assert gate().severity(["PYSEC-2026-1", "CVE-2026-2"]) == "UNKNOWN"
+
+
+def test_nfr_sec_20_the_gate_passes_a_clean_report_of_each_lock(tmp_path):
+    clean = [{"name": "x", "version": "1", "vulns": []}]
+    first = audit_report(tmp_path, clean, "a.json")
+    assert gate().main([first, audit_report(tmp_path, clean, "b.json")]) == 0
+
+
+def test_low_6_the_gate_grades_and_prints_each_advisory_once(tmp_path, capsys):
+    # Round 1: one advisory listed twice in a report, and a package in both locks, was counted
+    # and printed once per listing
+    module = gate()
+    graded = []
+    module.severity = lambda ids: graded.append(ids[0]) or "HIGH"
+    twice = [
+        {
+            "name": "x",
+            "version": "1",
+            "vulns": [{"id": "GHSA-aaaa-bbbb-cccc", "aliases": []}] * 2,
+        }
+    ]
+    reports = [audit_report(tmp_path, twice, "a.json"), audit_report(tmp_path, twice, "b.json")]
+    assert module.main(reports) == 1
+    captured = capsys.readouterr()
+    assert graded == ["GHSA-aaaa-bbbb-cccc"]
+    assert captured.out.count("GHSA-aaaa-bbbb-cccc") == 1
+    assert captured.err.startswith("1 blocking finding(s)")
+
+
+# F-018: the ollama service hardening (NFR-SEC-20, NFR-SEC-25, NFR-RES-02, NFR-SEC-26)
+
+
+def test_nfr_sec_20_every_compose_image_is_pinned_by_tag_and_digest():
+    for service, settings in compose("compose.yaml")["services"].items():
+        if "image" in settings:
+            assert re.fullmatch(r"[\w./-]+:[\w.-]+@sha256:[0-9a-f]{64}", settings["image"]), service
+
+
+def test_nfr_sec_25_ollama_runs_as_a_non_root_user_with_its_home_on_the_volume():
+    ollama = compose("compose.yaml")["services"]["ollama"]
+    uid, gid = ollama["user"].split(":")
+    assert int(uid) > 0 and int(gid) > 0
+    home = ollama["environment"]["HOME"]
+    assert not home.startswith("/root") and ollama["volumes"] == [f"pmb-ollama:{home}/.ollama"]
+    assert ollama["depends_on"] == {
+        "ollama-volume": {"condition": "service_completed_successfully"}
+    }
+
+
+def test_nfr_sec_25_the_volume_step_mounts_one_volume_offline_and_chowns_links_not_targets():
+    services = compose("compose.yaml")["services"]
+    step, ollama = services["ollama-volume"], services["ollama"]
+    assert step["image"] == ollama["image"]
+    assert step["volumes"] == ["pmb-ollama:/v"] and step["network_mode"] == "none"
+    assert step["cap_drop"] == ["ALL"] and step["cap_add"] == ["CHOWN"]
+    assert step["security_opt"] == ["no-new-privileges:true"]
+    owner = ollama["user"]
+    # Every file not yet the user's; -h never follows a link; + exits non-zero on a refusal
+    assert step["entrypoint"] == [
+        *("find", "/v", "-xdev", "!", "-user", owner.split(":")[0]),
+        *("-exec", "chown", "-h", owner, "{}", "+"),
+    ]
+    assert "restart" not in step
+
+
+def test_nfr_res_02_ollama_and_its_step_sit_in_the_profile_the_example_turns_on():
+    services = compose("compose.yaml")["services"]
+    assert services["ollama"]["profiles"] == ["ollama"]
+    assert services["ollama-volume"]["profiles"] == ["ollama"]
+    assert all("profiles" not in services[s] for s in ("postgres", "folders", "mcp"))
+    assert "ollama" not in services["mcp"]["depends_on"]
+    assert "\nCOMPOSE_PROFILES=ollama\n" in (REPO / ".env.example").read_text("utf-8")
+
+
+def test_nfr_sec_26_mcp_has_no_search_domain_and_sets_ndots():
+    mcp = compose("compose.yaml")["services"]["mcp"]
+    assert mcp["dns_search"] in (".", ["."])
+    assert "ndots:1" in mcp["dns_opt"]
+    assert "dns" not in mcp
+
+
+def test_low_7_no_lock_holds_opentelemetry_sdk():
+    # cognee 1.5.0 puts the query on a span, a no-op while no SDK is installed (security low 7)
+    for name in LOCKS:
+        assert "opentelemetry-sdk" not in locked(name), name

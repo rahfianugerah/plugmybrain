@@ -24,7 +24,8 @@ from pathlib import Path
 import pytest
 
 REPO = Path(__file__).resolve().parents[1]
-PGVECTOR = "pgvector/pgvector:0.8.6-pg18"
+# The compose image by tag and digest, checked by test_layout.py
+PGVECTOR = "pgvector/pgvector:0.8.6-pg18@sha256:2ba9ca5f2e7daa0f0e7723cba1ee9167bab54efd3640516a44ac1a928dd67e7a"  # noqa: E501
 # A test value, not a secret: 24 characters, so the start-up check passes
 DB_PASSWORD = "qa-only-password-4d1f7c2e"
 DIMENSIONS = 256
