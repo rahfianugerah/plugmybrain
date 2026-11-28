@@ -8,7 +8,7 @@ requires-python = ">=3.13"
 [project.scripts]
 pmb = "core.cli:main"
 
-# The test and audit tools CI installs, never the image, and the input of requirements-ci.lock.
+# The test and audit tools QA installs, never the image, and the input of requirements-ci.lock.
 # Runtime pins are in requirements.txt; a package both use takes the runtime version
 [project.optional-dependencies]
 dev = [
@@ -20,7 +20,7 @@ dev = [
     "testcontainers==4.15.0",
 ]
 
-# The setuptools of requirements.lock: CI builds the project with no build isolation
+# The setuptools of requirements.lock, to build the project with no build isolation
 [build-system]
 requires = ["setuptools==84.2.1"]
 build-backend = "setuptools.build_meta"
