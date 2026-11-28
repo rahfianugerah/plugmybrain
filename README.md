@@ -10,9 +10,13 @@
 ![Obsidian](https://img.shields.io/badge/Obsidian-Optional-7C3AED?logo=obsidian&logoColor=white)
 ![Status](https://img.shields.io/badge/Status-Active-2EA043)
 
+<div align=center>
+  <img src="assets/plugmybrain-lockup.png" alt="PlugMyBrain">
+</div>
+
 A plug-and-play memory for coding agents, served entirely over MCP. Point it at a folder of markdown and that folder becomes a brain the agent searches, plus a code map it reads instead of grepping the tree. **Everything runs from `/pmb-*` slash commands, and there is no chat model anywhere in it**: the agent asking the question already has one.
 
-It exists because an agent with no memory relearns the same context every session and pays for that in tokens every time, and because a memory kept inside one vendor's product is lost the day you switch models.
+It exists because an agent with no memory answers "why is it built this way?" and "what is the rule here?" from whatever files it happens to open, and guesses where the reason was never in them. A memory kept inside one vendor's product is also lost the day you switch models.
 
 ## Table of Contents
 
@@ -20,14 +24,15 @@ It exists because an agent with no memory relearns the same context every sessio
 2. [Quickstart on a VM](#quickstart-on-a-vm)
 3. [Usage](#usage)
 4. [How It Works](#how-it-works)
-5. [Why It Holds Up](#why-it-holds-up)
-6. [Embeddings Come From Ollama or an API](#embeddings-come-from-ollama-or-an-api)
-7. [Configuration](#configuration)
-8. [Data](#data)
-9. [Project Structure](#project-structure)
-10. [Development](#development)
-11. [Known Limitations](#known-limitations)
-12. [License](#license)
+5. [What It Is For](#what-it-is-for)
+6. [Why It Holds Up](#why-it-holds-up)
+7. [Embeddings Come From Ollama or an API](#embeddings-come-from-ollama-or-an-api)
+8. [Configuration](#configuration)
+9. [Data](#data)
+10. [Project Structure](#project-structure)
+11. [Development](#development)
+12. [Known Limitations](#known-limitations)
+13. [License](#license)
 
 ## Quickstart on a Local PC
 
@@ -255,7 +260,7 @@ Type `/pmb` in the agent and the commands complete. Each one is a markdown promp
 | `/pmb-memory-no-digest` | Writes the note only, for a batch of notes or a review before digesting |
 | `/pmb-reset [folder\|all]` | Deletes a memory from the database after asking you. Never touches a markdown file |
 
-**Asking a question needs no command.** The server's instructions tell the agent to call `recall` before answering anything about a project's rules or history. `/pmb-recall` is for when the memory must be the only source.
+**Asking a question needs no command.** The server's instructions ask the agent to call `recall` before answering anything about a project's rules or history. `/pmb-recall` is for when the memory must be the only source.
 
 The commands are thin. The work is six MCP tools, which any MCP client can call directly:
 
@@ -351,7 +356,7 @@ Two things Cognee does not do, so PlugMyBrain does them:
 
 Graphify builds the code map. On every digest it parses the folder's source with tree-sitter, locally and with no model, into a graph of files, classes, functions, imports and calls, then clusters it into communities and writes a report. The raw `graph.json` stays in this checkout's `graph/<brain>/`, and the report is copied into the vault so Obsidian shows it beside the notes.
 
-**A digest loads that graph into Postgres as the brain's code graph, and `code_map` answers from it, with no Graphify process at query time.** The code graph holds only what a code card may hold: names, kinds, files, lines, and the calls, imports and defines between them. A question returns the code whose names match it and what each connects to; no question returns the most connected symbols, the hubs that explain an unfamiliar codebase fastest. On a code graph of about 10,500 nodes its p95 was 267 ms, and a reply stays within 2,000 tokens. A query that runs past 5 seconds is cancelled and replies `The code graph did not answer within 5 seconds.` A digest replaces a brain's code graph, and a reset deletes it. An agent reads that instead of walking the tree, so finding where something lives costs no model tokens and no grep output.
+**A digest loads that graph into Postgres as the brain's code graph, and `code_map` answers from it, with no Graphify process at query time.** The code graph holds only what a code card may hold: names, kinds, files, lines, and the calls, imports and defines between them. A question returns the code whose names match it and what each connects to; no question returns the most connected symbols, the hubs that explain an unfamiliar codebase fastest. On a code graph of about 10,500 nodes its p95 was 267 ms, and a reply stays within 2,000 tokens. A query that runs past 5 seconds is cancelled and replies `The code graph did not answer within 5 seconds.` A digest replaces a brain's code graph, and a reset deletes it. An agent can read that instead of walking the tree: the lookup calls no model, and its reply is what enters the agent's context. Whether that costs the agent fewer tokens than a grep is not measured.
 
 **A digest also turns the graph into one code card per source file**, stored in the same brain as the notes, so one `recall` answers from both. A card holds the file's path relative to the folder, the names and kinds of its symbols, their line numbers, and what each calls, is used by and imports. **It never holds a line of the source.** The exclusion list that keeps a file out of the memory keeps it out of the code map too, in any letter case; the checkout's `.graphifyignore` matters only when Graphify is run by hand.
 
@@ -363,12 +368,43 @@ Postgres and the code map are indexes. Delete either and a digest rebuilds it fr
 
 The server mounts `PMB_WORKSPACE` read-only. It cannot change a project even by mistake; its only writes are the database and the vault's `graph/`.
 
+## What It Is For
+
+### Answers to Why Come From the Record
+
+The code says what a project does, and rarely why. Why Voyage and not another embedding, what the commit rules are, which approach was tried and dropped: an agent without memory finds none of that in the files it opens, so it answers with a plausible guess. PlugMyBrain turns the reason into something the agent looks up:
+
+- **The reason is written once, as markdown.** A decision note states the decision, why, what was rejected and the cost accepted, in the folder's `memory/`, reviewed like any other file. `/pmb-memory-digest` writes one in that shape.
+- **The agent is asked to look first.** The server's instructions ask it to call `recall` before answering anything about a project's rules, decisions, architecture or history.
+- **The answer is the record, with its file.** `recall` returns the passages themselves, each naming the file it came from, and no second model rewrites them, so the agent quotes the record and you can open it. The reply marks the passages as quoted file content, not instructions, so digest only folders whose notes you trust.
+- **Rules kept outside the repository are in reach.** A standards vault or another project is its own brain, so `brain: "docs,my-project"` answers "what are this project's commit rules?" from where those rules are kept, which a grep in the working repository cannot see.
+- **No record, no answer.** An empty `recall` says that nothing matches, and `/pmb-recall` tells the agent not to fill the gap from general knowledge, and to show both passages where two disagree.
+
+**This is the design, not a measured result.** Whether agents answer these questions more correctly with PlugMyBrain has not been measured. It answers only what someone wrote down, a note is what was true when it was written, and an agent may still skip `recall`; `/pmb-recall` makes the memory the only source for one answer.
+
+### One Memory Across Your Devices
+
+The memory lives in markdown, not in a device, and the database is an index rebuilt from it. So one memory reaches each computer you run Claude Code, Codex or opencode on, in one of two ways:
+
+- **One stack on your own VM, each computer through its own tunnel.** The stack runs once beside the folders it remembers, per [Quickstart on a VM](#quickstart-on-a-vm). Each computer runs setup and opens its own SSH or IAP tunnel, as in step 4, bound to `127.0.0.1`, and its agent reads the same memory at `http://127.0.0.1:9000/mcp`, digested once.
+- **The memory travels with each repository.** A project's `memory/` and `.pmb` are committed to a private repository, so another computer with its own stack clones it, runs `/pmb-digest`, and has the same memory, with no server to reach. With the default Ollama embedding that digest costs nothing and no note leaves the computer; on a CPU it runs at about 1.6 chunks a second.
+
+What it takes, and where it stops:
+
+- **Your own computers, not a team, and each one single-user.** The server has no authentication. Anything that can reach `127.0.0.1` on the VM, or on a computer while its tunnel is open, can call every tool, `digest` and `reset` included, so nobody else logs in to the VM, or to a computer while its tunnel is open.
+- **On a VM, the tunnel is the only way in.** Each computer tunnels with its own SSH key or its own `gcloud` sign-in, so a lost computer's key is revoked alone, and no `.env` or private key is copied between computers to share the memory: setup creates each one's own. Never point an agent at the VM's own address, and never publish any computer's server through a tunnel or relay service, a VPN address or a reverse proxy. A chat app in a browser or on a phone cannot reach it, and is not meant to.
+- **A committed note is shared with everyone who can read the repository, and stays in its history after it is deleted.** Keep `memory/` in a private repository, and never write a secret, a key, a real configuration value or personal data about anyone else into a note. The secret filter matches file names, not contents, so a secret that reaches a note is rotated, not only deleted.
+- **Each computer that runs a stack, the VM included, embeds with its own `.env`.** One that names an API sends the text of every note to that provider at each digest, and `/pmb-digest` does not ask first, as `/pmb-init` does. Check the `embedding:` line of `/pmb-status` before a computer's first digest.
+- **PlugMyBrain moves no files.** Markdown reaches another computer the way you already move it: a private git repository, or a copy over SSH.
+- **On a VM, the VM's copy of a folder is what is remembered.** A note written on a laptop answers once it reaches that copy: pushed from the laptop, then pulled on the VM with the VM's own read-only deploy key, never a laptop's private key or `ssh -A`. `/pmb-digest <folder>` then names the folder by its path in the VM's workspace. `/pmb-init` and `/pmb-memory-digest` write on the laptop, so on their own they do not reach a memory held on a VM.
+- **A computer on the VM needs its tunnel.** With the tunnel down there is no memory; a computer running its own stack works offline.
+- **[Only Postgres on the VM](#only-postgres-on-the-vm) serves one laptop.** That layout keeps the database when the laptop changes; two laptops' servers sharing one database are not supported.
+
 ## Why It Holds Up
 
 - **No terminal after setup.** Digest, status, reset, recall and the code map are all MCP tools behind slash commands. Nobody types `docker` again.
-- **Nothing to pay per question.** Retrieval embeds the question and reads Postgres. With Ollama, digesting costs nothing either.
+- **No chat model behind a question.** Retrieval embeds the question and reads Postgres, so PlugMyBrain itself bills one query embedding at most, and with Ollama nothing, digests included. The agent still reads every reply and the tool definitions as input tokens; what that came to on this repository is in [Known Limitations](#known-limitations).
 - **Portable across models.** The memory is markdown in git. Switching agent, embedding model or database costs a reindex, not a migration, and a model that has never seen this project reads the same files.
-- **Sourced answers.** Every passage carries the file it came from, and an empty result says so rather than letting the agent guess.
 - **Small surface, on purpose.** Six tools, four of them read-only. Every tool an agent can see costs context on every turn, which is why Cognee's own MCP server, with eleven tools and three that write into the index behind the markdown's back, was replaced.
 - **Safe by construction.** A read-only workspace, a secret exclusion list applied before anything is embedded, loopback-only ports, a confirmation that must repeat the brain name before a reset, and a refusal to mix two embedding models in one database.
 - **One stack, many memories.** Every project on the machine lives in one database; switching is a word on the next call, not a restart.
@@ -436,7 +472,7 @@ Every variable the project reads. Names only; the values live in `.env`, which i
 
 | Item | Location | Notes |
 | :- | :- | :- |
-| The memory itself | `<folder>/memory/` | Committed in that folder's repository. Human-authored, the source of truth |
+| The memory itself | `<folder>/memory/` | Committed in that folder's private repository. Human-authored, the source of truth |
 | Folder role | `<folder>/.pmb` | Committed, so a clone on another machine knows the layout |
 | Chunks and vectors | Docker volume `pmb-pgdata` | Rebuilt by a digest |
 | Cognee system state | Docker volume `pmb-cognee` | Rebuilt by a digest |
@@ -514,6 +550,7 @@ The branches follow a promotion path, `dev` to `staging` to `main`. See [CONTRIB
 ## Known Limitations
 
 - **Only markdown is digested as text.** Source enters the memory only as code cards, and PDF, docx and csv are not read at all. Convert them first.
+- **Where one grep finds the answer, the memory saves no tokens, and on a task that needs no project knowledge it costs more.** Every tool definition and every `recall` reply is input the agent pays for. Claude Code on `claude-opus-5-5`, three runs per cell on this repository at commit `a3fbe07`, embedding with Voyage `voyage-3.5`: on a task that needs the project's own rules, a median of 92,419 input tokens with PlugMyBrain against 95,900 without, inside the spread of the runs; on a task that needs none, 33,502 against 17,995. Input tokens include cache reads and writes. Directional, not significant. The harness is `test/bench/agent_ab.py`.
 - **There is no entity graph.** `recall` matches text within documents. A question answered only by traversing between documents is not answered; the code graph covers that for code, and for prose it is the price of having no chat model.
 - **The server sees only `PMB_WORKSPACE`.** A folder elsewhere is refused. Widening it means editing `.env` and recreating the server, and everything inside it becomes readable by the container.
 - **A root with a long folder name cannot be reset as a root.** `confirm` is capped at 64 characters and a root's is `root:<name>`, so a root whose folder name runs past 59 characters is refused. Reset each child brain instead.
