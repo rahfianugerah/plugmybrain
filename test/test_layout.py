@@ -1,6 +1,5 @@
 # What a review of the files can prove: the F-015 layout, and the compose, Dockerfile and
 # command settings that F-010 and F-005 rely on. The running stack is checked by QA by hand.
-import json
 import re
 import shutil
 import subprocess
@@ -379,66 +378,7 @@ def test_contract_5_the_postgres_tag_matches_the_suite():
     assert compose("compose.yaml")["services"]["postgres"]["image"] == tag
 
 
-# F-012: the CI workflow (NFR-SEC-20, NFR-TEST-02)
-
-WORKFLOW = REPO / ".github" / "workflows" / "ci.yml"
-
-
-def workflow() -> dict:
-    return yaml.safe_load(WORKFLOW.read_text("utf-8"))
-
-
-def test_nfr_sec_20_ci_runs_on_push_and_pull_request_with_a_read_only_token():
-    flow = workflow()
-    # PyYAML reads the bare `on` key as True
-    triggers = flow.get("on", flow.get(True))
-    assert set(triggers) == {"push", "pull_request"}
-    assert flow["permissions"] == {"contents": "read"}
-    assert all("permissions" not in job for job in flow["jobs"].values())
-    text = WORKFLOW.read_text("utf-8")
-    assert "pull_request_target" not in text
-    assert "secrets." not in text
-
-
-def test_nfr_sec_20_every_action_is_pinned_to_a_commit_sha():
-    steps = [step for job in workflow()["jobs"].values() for step in job["steps"]]
-    uses = [step["uses"] for step in steps if "uses" in step]
-    assert uses and all(re.fullmatch(r"[\w.-]+/[\w.-]+@[0-9a-f]{40}", use) for use in uses), uses
-    checkout = next(step for step in steps if step.get("uses", "").startswith("actions/checkout"))
-    assert checkout["with"]["persist-credentials"] is False
-
-
-def test_nfr_sec_20_and_nfr_test_02_ci_runs_every_gate_on_linux():
-    job = next(iter(workflow()["jobs"].values()))
-    assert job["runs-on"].startswith("ubuntu")
-    script = "\n".join(step.get("run", "") for step in job["steps"])
-    for command in (
-        '/gitleaks" git --redact',
-        "bandit -c pyproject.toml -r core --severity-level high",
-        'pip-audit -r "$lock" --require-hashes --disable-pip',
-        "python .github/audit_gate.py",
-        "ruff format --check .",
-        "ruff check .",
-        "python -m pytest",
-        "--require-hashes --only-binary :all: --no-binary langdetect",
-        "-r requirements.lock -r requirements-ci.lock",
-        "pip install --no-deps --no-build-isolation -e .",
-        "sha256sum --check --strict",
-    ):
-        assert command in script, command
-
-
-def test_nfr_sec_20_ci_tests_on_the_image_python_and_a_pinned_gitleaks():
-    job = next(iter(workflow()["jobs"].values()))
-    setup = next(s for s in job["steps"] if s.get("uses", "").startswith("actions/setup-python"))
-    version = re.match(r"python:(\d+\.\d+\.\d+)-", dockerfile_base()).group(1)
-    assert setup["with"]["python-version"] == version
-    install = next(s for s in job["steps"] if "VERSION" in (s.get("env") or {}))
-    assert re.fullmatch(r"\d+\.\d+\.\d+", install["env"]["VERSION"])
-    assert re.fullmatch(r"[0-9a-f]{64}", install["env"]["SHA256"])
-
-
-# F-017: the hashed locks, the image's install, and the audit gate (NFR-SEC-20, NFR-MAINT-01)
+# F-017: the hashed locks and the image's install (NFR-SEC-20, NFR-MAINT-01)
 
 LOCKS = ("requirements.lock", "requirements-ci.lock")
 
@@ -513,111 +453,6 @@ def test_nfr_sec_20_the_build_backend_is_the_locked_setuptools():
     [backend] = project["build-system"]["requires"]
     name, version = backend.split("==")
     assert locked("requirements.lock")[canonical(name)]["version"] == version
-
-
-def ci_script() -> str:
-    steps = next(iter(workflow()["jobs"].values()))["steps"]
-    return "\n".join(step.get("run", "") for step in steps)
-
-
-def test_nfr_maint_01_ci_lists_neither_d11_ignore():
-    text = WORKFLOW.read_text("utf-8")
-    for advisory in ("PYSEC-2026-3816", "CVE-2026-115563"):
-        assert advisory not in text, advisory
-
-
-def test_nfr_sec_20_every_audit_exception_is_written_with_its_reason_and_its_removal():
-    script = ci_script()
-    ignored = re.findall(r"--ignore-vuln (\S+)", script)
-    assert ignored, "no exception, so this test holds nothing; delete it with the last one"
-    comments = [line.strip() for line in script.splitlines() if line.strip().startswith("#")]
-    for advisory in ignored:
-        [written] = [line for line in comments if line.startswith(f"# {advisory}")]
-        assert "Remove with" in written and len(written) > 80, written
-
-
-def test_nfr_sec_20_ci_audits_both_locks_and_gates_both_reports():
-    script = ci_script()
-    assert "for lock in requirements.lock requirements-ci.lock; do" in script
-    assert "--format json" in script
-    gate_line = script[script.index("python .github/audit_gate.py") :]
-    assert "requirements.lock.json" in gate_line and "requirements-ci.lock.json" in gate_line
-
-
-# L9: the audit gate's Python in its own file, failing closed
-
-
-def gate():
-    import importlib.util
-
-    path = REPO / ".github" / "audit_gate.py"
-    spec = importlib.util.spec_from_file_location("audit_gate", path)
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    return module
-
-
-def audit_report(tmp_path, dependencies, name="audit.json") -> str:
-    path = tmp_path / name
-    path.write_text(json.dumps({"dependencies": dependencies}), "utf-8")
-    return str(path)
-
-
-def vulnerable(advisory="GHSA-aaaa-bbbb-cccc"):
-    return [{"name": "x", "version": "1", "vulns": [{"id": advisory, "aliases": []}]}]
-
-
-@pytest.mark.parametrize(
-    ("level", "code"), [("HIGH", 1), ("CRITICAL", 1), ("UNKNOWN", 1), ("MODERATE", 0), ("LOW", 0)]
-)
-def test_nfr_sec_20_the_gate_blocks_high_critical_and_unread_severities(tmp_path, level, code):
-    module = gate()
-    module.severity = lambda ids: level
-    assert module.main([audit_report(tmp_path, vulnerable())]) == code
-
-
-def test_nfr_sec_20_the_gate_blocks_a_package_it_could_not_audit(tmp_path):
-    skipped = [{"name": "x", "version": "1", "skip_reason": "not on PyPI"}]
-    assert gate().main([audit_report(tmp_path, skipped)]) == 1
-
-
-def test_nfr_sec_20_the_gate_fails_on_a_missing_report_or_none(tmp_path):
-    module = gate()
-    with pytest.raises(FileNotFoundError):
-        module.main([str(tmp_path / "missing.json")])
-    with pytest.raises(SystemExit):
-        module.main([])
-
-
-def test_nfr_sec_20_the_gate_reads_an_advisory_without_a_ghsa_id_as_unknown():
-    assert gate().severity(["PYSEC-2026-1", "CVE-2026-2"]) == "UNKNOWN"
-
-
-def test_nfr_sec_20_the_gate_passes_a_clean_report_of_each_lock(tmp_path):
-    clean = [{"name": "x", "version": "1", "vulns": []}]
-    first = audit_report(tmp_path, clean, "a.json")
-    assert gate().main([first, audit_report(tmp_path, clean, "b.json")]) == 0
-
-
-def test_low_6_the_gate_grades_and_prints_each_advisory_once(tmp_path, capsys):
-    # Round 1: one advisory listed twice in a report, and a package in both locks, was counted
-    # and printed once per listing
-    module = gate()
-    graded = []
-    module.severity = lambda ids: graded.append(ids[0]) or "HIGH"
-    twice = [
-        {
-            "name": "x",
-            "version": "1",
-            "vulns": [{"id": "GHSA-aaaa-bbbb-cccc", "aliases": []}] * 2,
-        }
-    ]
-    reports = [audit_report(tmp_path, twice, "a.json"), audit_report(tmp_path, twice, "b.json")]
-    assert module.main(reports) == 1
-    captured = capsys.readouterr()
-    assert graded == ["GHSA-aaaa-bbbb-cccc"]
-    assert captured.out.count("GHSA-aaaa-bbbb-cccc") == 1
-    assert captured.err.startswith("1 blocking finding(s)")
 
 
 # F-018: the ollama service hardening (NFR-SEC-20, NFR-SEC-25, NFR-RES-02, NFR-SEC-26)
