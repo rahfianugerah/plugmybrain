@@ -7,8 +7,10 @@ Switch which memory this session reads from: $ARGUMENTS
 
 Call the `plugmybrain` MCP server's `brains` tool first. It lists every memory on this machine with its document count.
 
+**If the `plugmybrain` tools are missing, or a call fails to connect, reply with only this line and stop:** PlugMyBrain is not running. Start it with `docker compose up -d` in the plugmybrain checkout, with Docker running, then try again.
+
 - **No argument.** Show the list and ask which one. Do not guess.
-- **An argument.** Resolve it to a brain name: a path becomes its folder name lowercased, so `C:\Users\you\work\docs-standard` becomes `docs-standard`. A bare name is used as is. If it is not in the list, say so and show what is, rather than calling `recall` with a name that does not exist.
+- **An argument.** Resolve it to a brain name. For a path, call the `status` tool with `folder` as that path, absolute, and use the name on the `memory:` line of its reply: a `.pmb` file may name the brain, so never derive it from the folder's own name. A bare name is used as is. If it is not in the list, say so and show what is, rather than calling `recall` with a name that does not exist.
 
 Then confirm in one line: *"This session now reads from `<name>` (`<n>` documents)."*
 

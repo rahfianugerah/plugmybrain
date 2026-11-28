@@ -1,4 +1,5 @@
-# Laptop dev. Compose reads this automatically; the VM never has this file.
+# Laptop dev. Compose reads this in any checkout, a VM's fresh clone too: there it only moves the
+# loopback Postgres port from 5432 to 15432.
 #
 # The full stack runs here, MCP server included, so `docker compose up -d` gives a working
 # brain with no VM and no tunnel. The tunnel only becomes relevant once the same stack is

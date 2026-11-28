@@ -6,14 +6,27 @@ description = "A plug-and-play memory for coding agents over MCP: markdown memor
 requires-python = ">=3.13"
 
 [project.scripts]
-pmb = "plugmybrain.cli:main"
+pmb = "core.cli:main"
 
+# The test and audit tools CI installs, never the image, and the input of requirements-ci.lock.
+# Runtime pins are in requirements.txt; a package both use takes the runtime version
+[project.optional-dependencies]
+dev = [
+    "bandit==1.9.4",
+    "pip-audit==2.10.1",
+    "pytest==9.1.1",
+    "PyYAML==6.0.4",
+    "ruff==0.16.2",
+    "testcontainers==4.15.0",
+]
+
+# The setuptools of requirements.lock: CI builds the project with no build isolation
 [build-system]
-requires = ["setuptools>=77"]
+requires = ["setuptools==84.2.1"]
 build-backend = "setuptools.build_meta"
 
 [tool.setuptools.packages.find]
-include = ["plugmybrain*"]
+include = ["core*"]
 
 [tool.ruff]
 line-length = 100
@@ -23,4 +36,5 @@ target-version = "py313"
 select = ["E", "F", "I", "UP", "B", "SIM"]
 
 [tool.pytest.ini_options]
-testpaths = ["tests"]
+testpaths = ["test"]
+addopts = "--import-mode=importlib"

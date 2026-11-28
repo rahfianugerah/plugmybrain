@@ -1,17 +1,18 @@
-# Ingestion: add, chunk, embed, then the vector index cognee does not create.
+# Ingestion of the notes and the code cards: add, chunk, embed, drop what left the folder, then
+# the index cognee does not create.
 from __future__ import annotations
 
 import hashlib
+import io
 import math
-import os
 import re
 from dataclasses import dataclass, field
+from itertools import chain
 from pathlib import Path
+from types import SimpleNamespace
+from uuid import NAMESPACE_OID, uuid5
 
-from plugmybrain import config
-
-# Table and column names reach DDL by interpolation, so they must pass this allowlist
-_IDENTIFIER = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
+from core import config
 
 HNSW_M = 16
 HNSW_EF_CONSTRUCTION = 64
@@ -20,9 +21,6 @@ HNSW_EF_SEARCH = 64
 # pgvector's sizing guidance: lists = rows / 1000
 IVFFLAT_ROWS_PER_LIST = 1000
 
-# Characters per chunk, so a hit points at a paragraph rather than a page
-CHUNK_SIZE = int(os.getenv("CHUNK_SIZE", "1500"))
-
 _LISTS = re.compile(r"lists\s*=\s*'?(\d+)'?")
 
 
@@ -30,7 +28,9 @@ _LISTS = re.compile(r"lists\s*=\s*'?(\d+)'?")
 class IngestReport:
     dataset: str
     ingested: int = 0
-    skipped: list[Path] = field(default_factory=list)
+    cards: int = 0
+    # Notes and cards of this brain whose file was edited or deleted since the last digest
+    removed: int = 0
     indexes_created: list[str] = field(default_factory=list)
     indexes_skipped: list[str] = field(default_factory=list)
     indexes_rebuild_due: list[str] = field(default_factory=list)
@@ -71,7 +71,7 @@ async def ensure_vector_index() -> IngestReport:
 
         for row in columns:
             table, column = row["table_name"], row["column_name"]
-            if not (_IDENTIFIER.match(table) and _IDENTIFIER.match(column)):
+            if not (config.IDENTIFIER.match(table) and config.IDENTIFIER.match(column)):
                 report.indexes_refused.append(f"{table}.{column}")
                 continue
 
@@ -112,7 +112,7 @@ async def ensure_vector_index() -> IngestReport:
 
         # cognee opens its own connections, so search depth is set on the database
         database = str(config.db_connect_kwargs()["database"])
-        if not _IDENTIFIER.match(database):
+        if not config.IDENTIFIER.match(database):
             report.indexes_refused.append(f"database {database}: search depth not set")
         elif "ivfflat" in built:
             lists = max(
@@ -121,9 +121,16 @@ async def ensure_vector_index() -> IngestReport:
             )
             probes = max(1, round(math.sqrt(lists)))
             await connection.execute(f'ALTER DATABASE "{database}" SET ivfflat.probes = {probes}')
+            # The brain filter runs after the index scan; iterating keeps a small brain whole
+            await connection.execute(
+                f'ALTER DATABASE "{database}" SET ivfflat.iterative_scan = relaxed_order'
+            )
         elif "hnsw" in built:
             await connection.execute(
                 f'ALTER DATABASE "{database}" SET hnsw.ef_search = {HNSW_EF_SEARCH}'
+            )
+            await connection.execute(
+                f'ALTER DATABASE "{database}" SET hnsw.iterative_scan = strict_order'
             )
     finally:
         await connection.close()
@@ -143,45 +150,72 @@ async def _pipeline():
 
     return [
         Task(classify_documents),
-        Task(extract_chunks_from_documents, max_chunk_size=CHUNK_SIZE, chunker=TextChunker),
+        Task(
+            extract_chunks_from_documents,
+            max_chunk_size=config.chunk_size(),
+            chunker=TextChunker,
+        ),
         Task(add_data_points, task_config={"batch_size": 2000}),
     ]
 
 
-async def ingest(target: Path, dataset: str) -> IngestReport:
-    """Ingest every markdown file under `target` into `dataset`, then index it. Idempotent."""
-    import cognee
-    from cognee.modules.pipelines import run_pipeline
+def _items(
+    documents: list[Path], cards: dict[str, str], target: Path, dataset: str
+) -> tuple[list, list[str]]:
+    """One cognee DataItem per distinct content, and a line for each file that repeats one."""
+    from cognee.tasks.ingestion.data_item import DataItem
 
-    from plugmybrain import manage
+    notes = ((p.relative_to(target).as_posix(), p.read_bytes()) for p in documents)
+    code = ((label, text.encode()) for label, text in cards.items())
 
-    if not target.is_dir():
-        raise SystemExit(f"not a directory: {target}")
-    documents, skipped = config.collect_documents(target)
-    if not documents:
-        raise SystemExit(f"no markdown found under {target}, so there is nothing to remember.")
+    # One row per brain and content, never cognee's shared one: an identical file in two brains
+    # then keeps its own path, NodeSet tag and delete. Identical bytes in one brain are one row
+    items: list[DataItem] = []
+    duplicates: list[str] = []
+    seen: dict[str, str] = {}
+    for relative, content in chain(notes, code):
+        digest = hashlib.sha256(content).hexdigest()
+        if digest in seen:
+            duplicates.append(f"{relative} is identical to {seen[digest]}")
+            continue
+        seen[digest] = relative
+        data_id = uuid5(NAMESPACE_OID, f"{dataset}:{digest}")
+        # The bytes, in cognee's upload shape: a str it reads by its look, as a URL to fetch, a
+        # file inside its allowed roots, or else as text, which made a path the note's text
+        upload = SimpleNamespace(file=io.BytesIO(content), filename=f"{digest}.txt")
+        items.append(DataItem(data=upload, label=relative, data_id=data_id))
+    return items, duplicates
 
-    problem = await manage.embedding_mismatch(record=True)
+
+async def claim(target: Path, dataset: str) -> None:
+    """Refuse a digest that would mix the memory up: another model, or another folder's brain."""
+    from core import manage
+
+    problem = await manage.embedding_mismatch(record=True) or await manage.claim(dataset, target)
     if problem:
         raise SystemExit(problem)
 
-    # Identical bytes make cognee attach one Data row twice and die in SQLAlchemy
-    duplicates: list[str] = []
-    seen: dict[str, Path] = {}
-    unique: list[Path] = []
-    for path in documents:
-        digest = hashlib.sha256(path.read_bytes()).hexdigest()
-        first = seen.get(digest)
-        if first is None:
-            seen[digest] = path
-            unique.append(path)
-        else:
-            duplicates.append(f"{path.name} is identical to {first.name}")
 
-    report = IngestReport(dataset=dataset, ingested=len(unique), skipped=skipped)
-    report.duplicates = duplicates
+async def ingest(
+    target: Path, dataset: str, documents: list[Path], cards: dict[str, str]
+) -> IngestReport:
+    """Store the notes and code cards of `target` in `dataset`, drop what left it, then index.
 
-    await cognee.add([str(path) for path in unique], dataset_name=dataset)
+    `claim` runs first. A card's label is its source path, which never ends like a note's.
+    """
+    import cognee
+    from cognee.modules.pipelines import run_pipeline
+
+    from core import manage
+
+    items, duplicates = _items(documents, cards, target, dataset)
+    # Each card opens with its own path, so no card repeats another
+    report = IngestReport(
+        dataset=dataset, ingested=len(items) - len(cards), cards=len(cards), duplicates=duplicates
+    )
+
+    # The NodeSet tag reaches every chunk, so a recall filters by brain inside the query
+    await cognee.add(items, dataset_name=dataset, node_set=[dataset])
 
     # run_pipeline, not cognify: cognify hardcodes the chat-model step. Drained to the end
     async for _ in run_pipeline(
@@ -191,6 +225,11 @@ async def ingest(target: Path, dataset: str) -> IngestReport:
         incremental_loading=True,
     ):
         pass
+
+    # Only once the current files are in: an edited file's old row and a deleted file's row
+    report.removed = await manage.remove(
+        dataset, keep=frozenset(str(item.data_id) for item in items)
+    )
 
     indexes = await ensure_vector_index()
     report.indexes_created = indexes.indexes_created

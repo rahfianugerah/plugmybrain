@@ -1,0 +1,28 @@
+{
+  "folders": {
+    "plugmybrain": ".",
+    "docs": "../docs"
+  },
+  "questions": [
+    {"id": 1, "brain": "plugmybrain", "code": true, "text": "where is the vector index created"},
+    {"id": 2, "brain": "plugmybrain", "code": true, "text": "how does recall keep results inside one brain"},
+    {"id": 3, "brain": "plugmybrain", "code": true, "text": "how is a folder path on the host mapped into the container workspace"},
+    {"id": 4, "brain": "plugmybrain", "code": true, "text": "which files are excluded from the digest as secrets"},
+    {"id": 5, "brain": "plugmybrain", "code": true, "text": "how does the server run a digest in the background and report it"},
+    {"id": 6, "brain": "plugmybrain", "code": true, "text": "how is the embedding model checked against what is already stored"},
+    {"id": 7, "brain": "plugmybrain", "code": true, "text": "what does reset delete and what does it keep"},
+    {"id": 8, "brain": "plugmybrain", "code": true, "text": "how does setup wire an agent to the MCP server"},
+    {"id": 9, "brain": "plugmybrain", "code": true, "text": "how are chunks sent to the embedding provider during a digest"},
+    {"id": 10, "brain": "plugmybrain", "code": true, "text": "how does code_map call graphify"},
+    {"id": 11, "brain": "docs", "code": false, "text": "what does the commit standard say about scopes"},
+    {"id": 12, "brain": "docs", "code": false, "text": "when may an AI open or merge a pull request"},
+    {"id": 13, "brain": "docs", "code": false, "text": "why does a frontend hold no secret"},
+    {"id": 14, "brain": "docs", "code": false, "text": "what is the registry retention policy for images"},
+    {"id": 15, "brain": "docs", "code": false, "text": "what must a memory note never store"},
+    {"id": 16, "brain": "docs", "code": false, "text": "what border radius does the UI theme use"},
+    {"id": 17, "brain": "docs", "code": false, "text": "what are the two branch shapes"},
+    {"id": 18, "brain": "docs", "code": false, "text": "how does a table paginate"},
+    {"id": 19, "brain": "docs", "code": false, "text": "what data may an AI read from a production database"},
+    {"id": 20, "brain": "docs", "code": false, "text": "what does a journal entry record when work ends"}
+  ]
+}
