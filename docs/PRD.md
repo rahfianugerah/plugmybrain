@@ -13,7 +13,7 @@ A coding agent starts every session with no memory of the project. It rereads th
 
 The earlier version of PlugMyBrain solved the memory but not the friction. Every digest, status check and reset was a `docker compose run` typed by hand, with a different form for Git Bash and PowerShell and a mount path that had to repeat the folder name exactly. A chat-model extraction step also made one digest of a 3.6MB corpus cost about $9.
 
-Three problems remain after that rework. **The memory and the code map do not meet.** Cognee holds the notes, while Graphify's map of the code sits in a file Cognee never reads, so an agent asking how the code is built makes a second call or falls back to searching the tree and reading files, which is the token cost the project exists to remove. Graphify drops environment files, keys and credential-named files by its own rules, but PlugMyBrain's exclusion list never reaches it, so a `keys/` folder, a database dump or a backup in a project is mapped, and docstrings and comments enter the map as text.
+Three problems remain after that rework. **The memory and the code map do not meet.** Cognee holds the notes, while Graphify's map of the code sits in a file Cognee never reads, so an agent asking how the code is built makes a second call or falls back to searching the tree and reading files, relearning what a memory exists to remember. Graphify drops environment files, keys and credential-named files by its own rules, but PlugMyBrain's exclusion list never reaches it, so a `keys/` folder, a database dump or a backup in a project is mapped, and docstrings and comments enter the map as text.
 
 **The memory drifts from the disk and overspends.** A digest only adds, so a note edited or deleted keeps answering with its old text. A reply can carry fifteen passages of up to about 1,500 tokens each, because chunk sizes meant as characters are counted by Cognee in tokens. Two folders with the same name merge into one memory, a passage names only its file name, so the agent cannot tell which `README.md` it came from, and any web page open in the browser can call the server's tools through DNS rebinding.
 
@@ -43,7 +43,7 @@ Planned in this phase:
 
 - Map every source file in a folder with Graphify at `/pmb-init` as well as at `/pmb-digest`, while every file on the exclusion list, such as environment files, keys, credential files, dumps and backups, stays out of the map whatever the folder's own ignore files say.
 - Ask one question with `recall` and get passages from both the notes and the code map, each naming its file by its path in the folder. The agent then opens the one file a passage names instead of searching the tree.
-- Get each answer within a fixed token budget and a fixed time, so recalling costs fewer tokens than reading the files it points at.
+- Get each answer within a fixed token budget and a fixed time, so a reply stays smaller than the files it cites.
 - Recall what a folder holds now: a file edited or deleted since the last digest no longer answers with its old text.
 - Keep two folders that share a name as two memories, by naming the brain in the folder's `.pmb`.
 - Ask `code_map` how the code connects and get the answer from the memory itself, once a spike shows the memory answers in time.
