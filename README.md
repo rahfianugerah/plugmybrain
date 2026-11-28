@@ -500,7 +500,6 @@ core/
 commands/        # the /pmb-* slash commands, installed into Claude Code, Codex and opencode
 .claude/commands/pmb-setup.md   # /pmb-setup, available inside this checkout
 compose.yaml     # postgres, the ollama embedding service, and the mcp server
-.github/workflows/ci.yml   # the checks every push and pull request runs
 scripts/         # provision-vm.sh, tunnel.ps1, backup.sh, init-pgvector.sql, test-all.sh
 test/
 docs/PRD.md      # what this is for, and what it deliberately is not
@@ -508,7 +507,7 @@ docs/PRD.md      # what this is for, and what it deliberately is not
 
 ## Development
 
-Conda, an environment named `env`, Python 3.13. The image does not need it; it is for tests, the linter and the audits. Then run the install lines CI runs: `setuptools` from `requirements.lock` first, then `requirements.lock` for the server and `requirements-ci.lock` for the test and audit tools, then the project with no dependencies; a package `environment.yml` already installed at the locked version is kept as it is, so only CI and the image are hash-checked end to end.
+Conda, an environment named `env`, Python 3.13. The image does not need it; it is for tests, the linter and the audits. Then run the install lines: `setuptools` from `requirements.lock` first, then `requirements.lock` for the server and `requirements-ci.lock` for the test and audit tools, then the project with no dependencies; a package `environment.yml` already installed at the locked version is kept as it is, so only the image is hash-checked end to end.
 
 ```bash
 conda env update -f environment.yml
@@ -523,7 +522,7 @@ pytest
 
 **`pytest` needs Docker running, and nothing else.** The suite starts its own PostgreSQL with pgvector through testcontainers and embeds with a stub, so it needs no key, no `.env` and no running stack.
 
-CI runs these on every push and pull request, together with `gitleaks`, `bandit` and `pip-audit`. [CONTRIBUTING.md](CONTRIBUTING.md#code-style-and-tests) shows how to run every one of them locally.
+These, with `gitleaks`, `bandit` and `pip-audit`, run locally before each release. [CONTRIBUTING.md](CONTRIBUTING.md#code-style-and-tests) shows how to run every one of them before you push.
 
 **A change to the server's Python is live after a restart, with no image rebuild.** Name all three compose files in `COMPOSE_FILE` in `.env`, with `;` between them on Windows and `:` elsewhere:
 
