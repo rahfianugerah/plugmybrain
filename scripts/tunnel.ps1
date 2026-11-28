@@ -22,7 +22,7 @@ $sshArgs = @(
     "-o", "ServerAliveInterval=30",
     "-o", "ServerAliveCountMax=3",
     "-o", "ExitOnForwardFailure=yes",
-    "-L", "25432:127.0.0.1:5432"
+    "-L", "127.0.0.1:25432:127.0.0.1:5432"
 )
 
 Write-Output "tunnel to $Vm ($Zone): 25432 > postgres. Ctrl+C to stop."
