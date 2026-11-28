@@ -29,7 +29,7 @@ PlugMyBrain is maintained by one person and open to contributions from anyone wh
    cd plugmybrain
    ```
 
-2. Create the environment, then run the install lines CI runs: `setuptools` from `requirements.lock` first, then `requirements.lock` for the server and `requirements-ci.lock` for the test and audit tools, then the project with no dependencies. A package `environment.yml` already installed at the locked version is kept as it is, so only CI and the image are hash-checked end to end:
+2. Create the environment, then run the install lines: `setuptools` from `requirements.lock` first, then `requirements.lock` for the server and `requirements-ci.lock` for the test and audit tools, then the project with no dependencies. A package `environment.yml` already installed at the locked version is kept as it is, so only the image is hash-checked end to end:
 
    ```bash
    conda env update -f environment.yml
@@ -102,7 +102,7 @@ Every commit follows Conventional Commits, in English:
 
 ## Code Style and Tests
 
-CI runs six checks on every push and pull request, on Ubuntu 24.04 with Python 3.13.18 and no repository secret. A failure in any of them fails the run. Run the same checks before you push, in the activated environment:
+Run the six checks below before you push, in the activated environment. All six also run locally before each release, and a failure in any of them holds the release:
 
 ```bash
 ruff format --check .
@@ -114,18 +114,18 @@ pytest
 gitleaks git --redact .
 ```
 
-| Check | Fails the run on |
+| Check | Fails on |
 | :- | :- |
 | `ruff format --check` | A file `ruff format .` would change. Run `ruff format .` to fix it |
 | `ruff check` | Any lint finding |
 | `bandit` | A high-severity finding in `core/`. A skip goes in `[tool.bandit]` in `pyproject.toml`, with its reason |
-| `pip-audit` | A high or critical advisory, or one whose severity cannot be read, in any package of either lock, direct or transitive, as graded by `.github/audit_gate.py`, or a lock that could not be audited. An advisory passes only when `.github/workflows/ci.yml` lists it as an exception with its reason and the change that removes it. Locally the two commands above list every finding, the listed exceptions too |
+| `pip-audit` | Any advisory in either lock, direct or transitive, or a lock that could not be audited. A high or critical advisory, or one whose severity cannot be read, holds the release unless the maintainer has accepted it with its reason and the change that removes it |
 | `pytest` | Any failing test |
-| `gitleaks` | A secret in a commit. CI scans the commits a push or pull request adds, and the command above scans the whole history |
+| `gitleaks` | A secret in any commit. The command above scans the whole history |
 
-For a quick run while you work, `pytest -m "not slow"` skips the slow integration tests and takes about 16 seconds on Windows and 9 on Linux. CI, and every check before a release, runs the whole suite.
+For a quick run while you work, `pytest -m "not slow"` skips the slow integration tests and takes about 16 seconds on Windows and 9 on Linux. Run the whole suite before you push; the check before each release runs it too.
 
-`gitleaks` is not a Python package. Install version 8.30.1 from its GitHub release; CI checks the archive against its published SHA-256 before running it.
+`gitleaks` is not a Python package. Install version 8.30.1 from its GitHub release, and check the archive against its published SHA-256 before running it.
 
 - A public function carries type hints.
 - A comment is a short label, one line by default and three at most.

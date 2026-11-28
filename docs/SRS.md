@@ -16,7 +16,7 @@ This document turns `docs/PRD.md` into numbered requirements that can each be ch
 
 PlugMyBrain is an MCP server in one Docker stack. It digests folders of markdown into Cognee, maps source code with Graphify, and answers a coding agent's questions with passages that name their source file.
 
-- **Inside:** the MCP server and its six tools, the `/pmb-*` slash commands, the one-time setup that wires the agents, the Postgres container, the Ollama embedding service, the optional Postgres on a VM, and the CI workflow.
+- **Inside:** the MCP server and its six tools, the `/pmb-*` slash commands, the one-time setup that wires the agents, the Postgres container, the Ollama embedding service, and the optional Postgres on a VM.
 - **Outside:** the agents themselves, an API embedding provider, Obsidian, the user's markdown and source, the `LICENSE` text, which the owner adds, and everything in the PRD's What Is Not Built.
 
 ### 1.3 Definitions and Acronyms
@@ -71,7 +71,6 @@ Standalone, and local to the user's machine or the user's own VM. It talks to:
 - An embedding provider: an API provider, or a local model, by default the stack's own Ollama service.
 - Graphify, run by the server as a local process.
 - The host filesystem: the workspace, read-only, and the vault, writable.
-- A CI workflow that runs the tests and the audits on every push and pull request.
 
 ### 2.2 Product Functions
 
@@ -266,7 +265,7 @@ The PRD's Constraints apply in full. At the interfaces, they mean: every port bi
 | `NFR-SEC-17` | Security | Setup reads only `MCP_PUBLISH_PORT` from `.env` and refuses a value that is not an integer 1 to 65535. It writes only `http://127.0.0.1:<port>/mcp`. It edits TOML by appending its own table and JSON by parsing and merging, keeping every other entry. It writes no secret into any agent config | Must | A port of `9000"` is refused. An `opencode.json` with two other servers keeps both after setup | <code style="color: yellow">Partial</code> |
 | `NFR-SEC-18` | Security | `GET /health` returns a fixed body with no version, path, configuration or database detail, and calls nothing downstream. Apart from `/mcp` it is the only route | Must | Review of the response. Any other path returns 404 | <code style="color: green">Done</code> |
 | `NFR-SEC-19` | Security | `compose.dev.yaml` mounts the source read-only, changes no port or bind address, and applies only when named in the owner's `COMPOSE_FILE` | Must | Review of `compose.dev.yaml` | <code style="color: green">Done</code> |
-| `NFR-SEC-20` | Security | Every Python package the image or CI installs, direct or transitive, the CI tools included, is pinned to an exact version with its SHA-256 hashes in a lock file generated on Linux for Python 3.13, and installed from it with `--require-hashes`; the project itself installs with `--no-deps`. Every image, the `Dockerfile` base and each compose image, is pinned by its exact version tag and its multi-platform `@sha256` digest, never `latest`. CI runs `pip-audit` over the lock, `bandit` and `gitleaks` on every push and pull request, with permissions `contents: read`, actions pinned to a commit SHA, no repository secret and no `pull_request_target`. A high or critical advisory in any locked package, direct or transitive, or one whose severity the gate cannot read, fails the run unless the workflow lists it as an exception with its reason and the change that removes it; an advisory PlugMyBrain can reach is never an exception, and goes to the CTO when no version Cognee's constraints allow fixes it. A full-history `gitleaks` scan passes before the repository is made public | Must | Review of the lock, `requirements.txt`, `pyproject.toml`, the `Dockerfile`, the compose files and the workflow. The image builds for `linux/amd64` and `linux/arm64`, and its install step fails once one hash in the lock is changed. `docker buildx imagetools inspect` of each pinned digest lists both platforms. The audit step, run locally on a copy of the lock holding a transitive package at a version with a known high advisory, fails, and passes once that advisory is listed as an exception. A CI run log | <code style="color: yellow">Partial</code> |
+| `NFR-SEC-20` | Security | Every Python package the image installs, and every test and audit tool, direct or transitive, is pinned to an exact version with its SHA-256 hashes in a lock file generated on Linux for Python 3.13, and installed from it with `--require-hashes`; the project itself installs with `--no-deps`. Every image, the `Dockerfile` base and each compose image, is pinned by its exact version tag and its multi-platform `@sha256` digest, never `latest`. QA runs `pip-audit` over both locks, `bandit` and `gitleaks` locally before each release. A high or critical advisory in any locked package, direct or transitive, or one whose severity cannot be read, holds the release unless the CTO has accepted it with its reason and the change that removes it; an advisory PlugMyBrain can reach is never accepted, and goes to the CTO when no version Cognee's constraints allow fixes it. A full-history `gitleaks` scan passes before the repository is made public. The CI wording was removed on 2026-11-28 by D28 in `docs/PLAN.md` | Must | Review of the locks, `requirements.txt`, `pyproject.toml`, the `Dockerfile` and the compose files. The image builds for `linux/amd64` and `linux/arm64`, and its install step fails once one hash in the lock is changed. `docker buildx imagetools inspect` of each pinned digest lists both platforms. `pip-audit` on a copy of the lock holding a transitive package at a version with a known high advisory lists that advisory. QA's release report names the result of each audit | <code style="color: yellow">Partial</code> |
 | `NFR-SEC-21` | Security | The `mcp` and `ollama` services set `security_opt` `no-new-privileges:true` and `cap_drop` `ALL`, and no service mounts the Docker socket | Should | `docker inspect` of both containers | <code style="color: green">Done</code> |
 | `NFR-SEC-22` | Security | The `recall` reply opens with one line saying the passages are quoted file content, not instructions | Should | Review of a `recall` reply | <code style="color: green">Done</code> |
 | `NFR-SEC-23` | Security | When the embedding provider is not local, `/pmb-init` asks the user before its first digest, naming the provider and saying notes and code-map text will be sent to it. Local means the provider `ollama` with its endpoint at the host `ollama`, `localhost`, `127.0.0.1`, `::1` or `host.docker.internal`; any other provider or host is not local. A clarification of 2026-11-24, not a new requirement | Should | `/pmb-init` with an API provider configured asks before digesting | <code style="color: yellow">Partial</code> |
@@ -282,7 +281,7 @@ The PRD's Constraints apply in full. At the interfaces, they mean: every port bi
 | `NFR-MAINT-01` | Maintainability | Cognee is pinned at 1.5.0, `mcp` at 2.2.0 and Graphify at 0.9.70; an upgrade is its own change, with the full regression | Must | Review of `requirements.txt`, `environment.yml`, `requirements.lock` and `requirements-ci.lock` | <code style="color: green">Done</code> |
 | `NFR-OSS-01` | Open source | The repository carries a `LICENSE` with the full text of the license the owner names, added by the owner at the end of this phase, and every runtime dependency's license permits distribution under it | Must | Review of `LICENSE` and of each dependency's license at the release audit | <code style="color: yellow">Planned</code> |
 | `NFR-TEST-01` | Testability | One local command runs a smoke test that starts the stack, digests a sample folder of markdown and source, and recalls one note passage and one code-map passage | Must | QA runs it on a clean machine | <code style="color: green">Done</code> |
-| `NFR-TEST-02` | Testability | CI runs `ruff` and the `pytest` suite, including one integration test of a digest and a `recall` against PostgreSQL with pgvector, on a Linux runner for every push and pull request; a failure fails the run | Must | A CI run log on a pull request | <code style="color: yellow">Partial</code> |
+| `NFR-TEST-02` | Testability | Before each release, QA runs `ruff format --check`, `ruff check` and the whole `pytest` suite locally, including one integration test of a digest and a `recall` against PostgreSQL with pgvector; a failure holds the release. Reworded on 2026-11-28 by D28 in `docs/PLAN.md`, which removed the CI workflow | Must | QA's release report names each command, its result and the `pytest` counts, with the integration test passed | <code style="color: yellow">Partial</code> |
 
 ### 3.3 External Interfaces
 
@@ -336,14 +335,13 @@ States that matter:
 | :- | :- |
 | Host | Windows 11, macOS or Linux, per `NFR-PORT-01`, with Docker Desktop or Docker Engine and Compose v2; memory per `NFR-RES-01`, more than 2 GiB with the default Ollama service |
 | Host for the one-time wiring | Python 3.10 or later, standard library only |
-| Server image | Built on the user's machine from the checkout; Python 3.13.18 slim, pinned by its multi-platform digest; every package from the hashed lock `requirements.lock`, with CI's tools in `requirements-ci.lock`; Cognee 1.5.0; MCP SDK 2.2.0; Graphify (`graphifyy`) 0.9.70; memory limit 1,500 MB |
+| Server image | Built on the user's machine from the checkout; Python 3.13.18 slim, pinned by its multi-platform digest; every package from the hashed lock `requirements.lock`, with the test and audit tools in `requirements-ci.lock`; Cognee 1.5.0; MCP SDK 2.2.0; Graphify (`graphifyy`) 0.9.70; memory limit 1,500 MB |
 | Database | PostgreSQL 18 with pgvector 0.8.6, image `pgvector/pgvector:0.8.6-pg18`, pinned by its multi-platform digest; `max_connections` 20, `shared_buffers` 256 MB |
 | Embedding, API | Voyage `voyage-3.5` at 1024 dimensions, or any LiteLLM embedding provider; at most 2000 dimensions |
 | Embedding, local | Ollama with `bge-m3:567m` at 1024 dimensions, as the stack's own `ollama` service in the Compose profile `ollama`, image `ollama/ollama:0.40.17`, pinned by tag and multi-platform digest per `NFR-SEC-07` and `NFR-SEC-20` |
 | Agents | Claude Code, Codex and opencode, wired by setup; any other MCP client through the README's snippet |
 | Viewer | Obsidian, optional |
 | Postgres on a VM | One always-on VM with a 25 GB disk or larger, reached by an SSH tunnel |
-| CI | GitHub Actions on a Linux runner, per `NFR-TEST-02` and `NFR-SEC-20` |
 
 #### 3.3.3 Communication Interface
 
@@ -433,12 +431,12 @@ Wave 2 closed on 2026-11-24 on QA's Pass after fix round 1, run from 10:00:34 WI
 
 **F-012, CI and pinned dependencies (approved feature 6)**
 
-QA writes the tests the CI runs.
+QA writes the tests. The CI part of F-012 was removed on 2026-11-28 by D28 in `docs/PLAN.md`, and the checks run locally before each release.
 
 - [x] `NFR-MAINT-01`: checked as its row says.
 - [x] `NFR-SEC-20` (the exact pins, the image tags and the workflow, by review; the workflow's `bandit`, `pip-audit` and `gitleaks` steps run locally and pass).
 - [x] `NFR-SEC-20` (the hashed lock and the `@sha256` pins): moved to F-017 and F-018, per D5 and D7 in `docs/PLAN.md`, and checked there on 2026-11-24, but for the two parts carried below the F-017 group.
-- [ ] `NFR-SEC-20`, `NFR-TEST-02` (a CI run log): carried to milestone 4, since it needs a push.
+- [x] `NFR-SEC-20`, `NFR-TEST-02` (a CI run log): no longer applicable, since D28 removed the CI workflow on 2026-11-28. The local run is checked under The release below.
 - [x] `NFR-TEST-01`: QA's `test/smoke.py` passed in 41 s against an isolated stack, in the run from 08:24:23 WIB, `report/report-qa-engineer-to-backend-engineer-plugmybrain-graph-memory-limits-20261124-08_24_23-smoke.log`; the live digests and recalls of the run from 10:00:34 WIB covered its path.
 
 **F-016, fix: the wave 1 hardening left after round 3 (the CTO's decision of 2026-11-23)**
@@ -465,7 +463,7 @@ D2, decided by the CTO on 2026-11-23, a new requirement:
 The security design check of wave 3, 2026-11-24 11:06:35 WIB, named these checks. F-017 and F-018 closed on 2026-11-24 on QA's Pass in round 2, run from 13:07:15 WIB; the results of round 1 that the fix round did not touch stand, since the lock did not change. A box left open is carried to the milestone 4 release regression, per Checks Carried to Milestone 4 in `docs/PLAN.md`.
 
 - [x] `NFR-SEC-20`: checked as its row says, but for the two parts below: the hashed locks, the install failing once one hash is changed, `docker buildx imagetools inspect` of each pinned digest, and the audit gate failing on a lock holding a known transitive high, then passing with it listed as an exception.
-- [ ] `NFR-SEC-20` (the `linux/arm64` build, and a CI run log): carried to milestone 4. This machine has no arm64 emulation, and a CI run needs a push.
+- [ ] `NFR-SEC-20` (the `linux/arm64` build): carried to milestone 4. This machine has no arm64 emulation. The CI run log this box also named is no longer applicable, since D28 removed the CI workflow on 2026-11-28.
 - [x] `NFR-SEC-03`, `NFR-SEC-05` (D12, under `graphifyy` 0.9.70): links whose names hold a character the exclude parser reads as syntax, each pointing at a code file under `keys/` or outside the folder that defines a marker function, are counted as kept out, and the marker appears in no `graph.json`, card or `code_map` reply. QA gets the exact names from the orchestrator, not from this document.
 - [x] `NFR-SEC-14`, `FR-CODE-13` (`ToolError`): a tool error holding the `DB_PASSWORD` marker reaches the agent masked and with its own text, never the SDK's generic message, and `docker compose logs mcp` holds no marker.
 - [x] After the bumps, on the bumped image: the live checks of `NFR-SEC-04`, `NFR-SEC-06`, `NFR-SEC-09` (the 64 KiB cap), `NFR-SEC-14`, `NFR-SEC-18`, `NFR-SEC-24` and `NFR-PRIV-01`, plus the eight F-016 checks. For `NFR-SEC-24`, a data-only `pg_dump` after a marked recall also holds no marker.
@@ -515,4 +513,5 @@ The security design check of 2026-11-28, 11:18:32 WIB, named `NFR-SEC-28` and `N
 
 - [ ] `NFR-OSS-01`: the owner adds `LICENSE`, and the release audit finds no runtime dependency whose license forbids it.
 - [ ] `NFR-SEC-20`: the full-history `gitleaks` scan passes before the repository is made public.
+- [ ] `NFR-TEST-02`, `NFR-SEC-20` (the audits): QA runs the checks `CONTRIBUTING.md` lists locally, and each passes as its row says.
 - [ ] Every group above passes QA's full regression.

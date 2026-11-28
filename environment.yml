@@ -10,7 +10,7 @@ channels:
 dependencies:
   - python=3.13
   - pip
-  # The test tools, at the versions the dev extra in pyproject.toml pins for CI
+  # The test tools, at the versions the dev extra in pyproject.toml pins
   - ruff=0.16.2
   - pytest=9.1.1
   - pip:
