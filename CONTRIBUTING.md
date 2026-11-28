@@ -29,22 +29,47 @@ PlugMyBrain is maintained by one person and open to contributions from anyone wh
    cd plugmybrain
    ```
 
-2. Create the environment:
+2. Create the environment, then run the install lines CI runs: `setuptools` from `requirements.lock` first, then `requirements.lock` for the server and `requirements-ci.lock` for the test and audit tools, then the project with no dependencies. A package `environment.yml` already installed at the locked version is kept as it is, so only CI and the image are hash-checked end to end:
 
    ```bash
    conda env update -f environment.yml
    conda activate env
-   pip install -e .
+   python -m pip install --require-hashes --only-binary :all: -c requirements.lock setuptools
+   python -m pip install --require-hashes --only-binary :all: --no-binary langdetect --no-build-isolation -r requirements.lock -r requirements-ci.lock
+   python -m pip install --no-deps --no-build-isolation -e .
    ```
 
-3. Copy `.env.example` to `.env` and fill in the values. **Never commit `.env`.**
-4. Run the tests to confirm the setup:
+3. Create `.env`. On its first run, setup writes it from `.env.example`, readable by your account alone, with a random `DB_PASSWORD` it never shows, and stops. Then set `PMB_WORKSPACE` in it by hand; the embedding already points at the stack's own Ollama service. **Never commit or paste `.env`, and never delete it once the stack has run:** Postgres keeps the password its volume was created with.
+
+   ```bash
+   python -m core.bootstrap
+   ```
+
+4. Run the tests to confirm the setup. Docker must be running: the suite starts its own PostgreSQL through testcontainers and embeds with a stub, so it needs no key and no stack:
 
    ```bash
    pytest
    ```
 
-5. To run the real stack, `docker compose up -d --build`, then `python -m plugmybrain.bootstrap` to point your agents at it.
+5. Start the real stack, then run setup again, which now points Claude Code, Codex and opencode at it. The first start downloads the Ollama image and model, as the [README's quickstart](README.md#quickstart-on-a-local-pc) describes:
+
+   ```bash
+   docker compose up -d --build
+   python -m core.bootstrap
+   ```
+
+6. To see a change to `core/` without rebuilding the image, name all three compose files in `COMPOSE_FILE` in `.env`, with `;` between them on Windows and `:` elsewhere:
+
+   ```dotenv
+   # Windows
+   COMPOSE_FILE=compose.yaml;compose.override.yaml;compose.dev.yaml
+   # macOS and Linux
+   COMPOSE_FILE=compose.yaml:compose.override.yaml:compose.dev.yaml
+   ```
+
+   **Name `compose.override.yaml` too.** A set `COMPOSE_FILE` stops Compose loading it by itself, and Postgres comes back on port 5432, which a development machine usually already owns.
+
+   Then `docker compose up -d` once, and `docker compose restart mcp` after each change.
 
 ## Branches
 
@@ -77,15 +102,39 @@ Every commit follows Conventional Commits, in English:
 
 ## Code Style and Tests
 
-- `ruff check .` and `ruff format .`, both clean.
+CI runs six checks on every push and pull request, on Ubuntu 24.04 with Python 3.13.18 and no repository secret. A failure in any of them fails the run. Run the same checks before you push, in the activated environment:
+
+```bash
+ruff format --check .
+ruff check .
+bandit -c pyproject.toml -r core --severity-level high
+pip-audit -r requirements.lock --require-hashes --disable-pip --vulnerability-service osv
+pip-audit -r requirements-ci.lock --require-hashes --disable-pip --vulnerability-service osv
+pytest
+gitleaks git --redact .
+```
+
+| Check | Fails the run on |
+| :- | :- |
+| `ruff format --check` | A file `ruff format .` would change. Run `ruff format .` to fix it |
+| `ruff check` | Any lint finding |
+| `bandit` | A high-severity finding in `core/`. A skip goes in `[tool.bandit]` in `pyproject.toml`, with its reason |
+| `pip-audit` | A high or critical advisory, or one whose severity cannot be read, in any package of either lock, direct or transitive, as graded by `.github/audit_gate.py`, or a lock that could not be audited. An advisory passes only when `.github/workflows/ci.yml` lists it as an exception with its reason and the change that removes it. Locally the two commands above list every finding, the listed exceptions too |
+| `pytest` | Any failing test |
+| `gitleaks` | A secret in a commit. CI scans the commits a push or pull request adds, and the command above scans the whole history |
+
+For a quick run while you work, `pytest -m "not slow"` skips the slow integration tests and takes about 16 seconds on Windows and 9 on Linux. CI, and every check before a release, runs the whole suite.
+
+`gitleaks` is not a Python package. Install version 8.30.1 from its GitHub release; CI checks the archive against its published SHA-256 before running it.
+
 - A public function carries type hints.
 - A comment is a short label, one line by default and three at most.
 - A bug fix ships with the test that would have caught it.
-- A change to a command in `commands/` is tested by running it in Claude Code or Codex after `python -m plugmybrain.bootstrap`.
+- A change to a command in `commands/` is tested by running it in Claude Code, Codex or opencode after `python -m core.bootstrap`.
 
 ## Reporting a Bug or Requesting a Feature
 
-Open an issue with what you did, what you expected, and what happened, quoting any error verbatim, and the version or commit you used. For a digest problem, include the output of `/pmb-status`.
+Open an issue with what you did, what you expected, and what happened, quoting any error verbatim, and the version or commit you used. For a digest problem, include the output of `/pmb-status`. Never include `.env`, or any value from it.
 
 ## Reporting a Security Issue
 

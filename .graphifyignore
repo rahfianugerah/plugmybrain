@@ -1,7 +1,6 @@
-# Exclusion list for this repository's own code map. Gitignore syntax.
-# Graphify reads this from the folder it scans, so it protects `plugmybrain/` only.
-# The enforcement that covers an arbitrary target lives in `plugmybrain/ingest.py`,
-# because that is where file contents actually leave the machine.
+# Exclusion list for Graphify run by hand in this checkout. Gitignore syntax.
+# A digest does not need it: it passes the one list in `core/config.py` to Graphify as
+# `--exclude` for every folder it maps, this one included.
 .env
 .env.*
 !.env.example

@@ -1,0 +1,5 @@
+# The dev loop in the README, applied only through COMPOSE_FILE=compose.yaml:compose.override.yaml:compose.dev.yaml (Windows: COMPOSE_FILE=compose.yaml;compose.override.yaml;compose.dev.yaml).
+services:
+  mcp:
+    volumes:
+      - ./core:/app/core:ro
